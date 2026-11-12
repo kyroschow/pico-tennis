@@ -1,0 +1,24 @@
+{
+  "name": "pico-tennis-web-app",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Browser half of the ECE 5730 motion-controlled tennis project: Web Serial link to the Pico W console, game simulation, Three.js rendering.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "@types/w3c-web-serial": "^1.0.9",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8",
+    "vitest": "^5.1.0"
+  }
+}

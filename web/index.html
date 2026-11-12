@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Pico Tennis</title>
+  </head>
+  <body>
+    <div id="view"></div>
+
+    <div id="score" class="panel">
+      <div id="score-p1"></div>
+      <div id="score-p2"></div>
+      <div id="swing" class="small"></div>
+    </div>
+
+    <div id="link" class="panel">
+      <div class="buttons">
+        <button id="connect" type="button">Connect</button>
+        <button id="forget" type="button">Forget</button>
+        <button id="fullscreen" type="button">Fullscreen</button>
+      </div>
+      <div id="link-status"></div>
+      <div id="stats" class="small"></div>
+      <div id="console-log" class="small"></div>
+    </div>
+
+    <div id="help" class="panel small">
+      Keyboard: P1 <kbd>F</kbd> forehand · <kbd>D</kbd> backhand · <kbd>Space</kbd> serve
+      &nbsp;|&nbsp; P2 <kbd>J</kbd> forehand · <kbd>K</kbd> backhand · <kbd>Enter</kbd> serve
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

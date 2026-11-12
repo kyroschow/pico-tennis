@@ -1,0 +1,420 @@
+/**
+ * ECE 5730 Final Project: tennis remote (one per player, Pico W).
+ * Based on Hunter Adams' MPU6050 IMU demo (vha3@cornell.edu) and the
+ * WiFi/UDP demo (Andrew McDonnell, Bruce Land).
+ *
+ * Joins the console's access point, samples the IMU at 1 kHz, runs a
+ * complementary filter for orientation, detects swings, and sends a small
+ * UDP packet to the console for each swing, serve-button press and heartbeat.
+ * Build tennis_remote_p1 or tennis_remote_p2; the only difference is PLAYER_ID.
+ *
+ * HARDWARE CONNECTIONS
+ *  - GPIO 8  ---> MPU6050 SDA
+ *  - GPIO 9  ---> MPU6050 SCL
+ *  - 3.3v    ---> MPU6050 VCC
+ *  - GND     ---> MPU6050 GND
+ *  - GPIO 15 ---> serve button ---> GND (internal pull-up)
+ *  - GPIO 14 ---> haptic motor driver (transistor base/gate), active high
+ *  - GPIO 2  ---> IMU ISR timing, for the oscilloscope
+ *  - GPIO 0/1 --> UART0 TX/RX, 115200 baud, debug printout
+ *
+ * RESOURCES USED
+ *  - Core 0: CYW43 + lwIP (background IRQ), protothreads for networking
+ *  - Core 1: PWM slice 2 wrap interrupt at 1 kHz for the IMU (no PWM pins used)
+ *  - I2C0 at 400 kHz
+ */
+
+/*
+AI-GENERATED CODE LABELLING
+
+Regions between the BEGIN/END AI-GENERATED CODE banners were written by
+Claude Code (Anthropic, Claude Opus 5.5) on 2026-10-31 while setting up the
+project skeleton. The same banners mark the changes to mpu6050.c/.h (full-
+scale ranges) and connect.h (retry loop, power save off).
+
+Code OUTSIDE the banners is Hunter Adams' MPU6050 demo (the PWM-wrap IMU
+interrupt and its configuration, the I2C setup) and the WiFi/UDP demo (the
+receive-callback and send pattern), moved into this file.
+
+The complementary filter follows the form used in Lab 3; swing detection is
+a placeholder threshold detector, meant to be tuned or replaced in week 1.
+*/
+
+// Include standard libraries
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+// Include PICO libraries
+#include "pico/stdlib.h"
+#include "pico/multicore.h"
+#include "pico/sync.h"
+#include "pico/util/queue.h"
+// Include hardware libraries
+#include "hardware/pwm.h"
+#include "hardware/irq.h"
+#include "hardware/i2c.h"
+#include "hardware/sync.h"
+#include "hardware/clocks.h"
+// LWIP libraries
+#include "lwip/pbuf.h"
+#include "lwip/udp.h"
+// Include custom libraries
+#include "connect.h"
+#include "mpu6050.h"
+#include "tennis_net.h"
+#include "pt_cornell_rp2040_v1_4.h"
+
+// ################## BEGIN AI-GENERATED CODE ##################
+#ifndef PLAYER_ID
+#error "PLAYER_ID must be 1 or 2 (set by the tennis_remote_p1/p2 targets)"
+#endif
+
+// Pins
+#define SERVE_BUTTON_PIN 15
+#define HAPTIC_PIN       14
+#define ISR_GPIO         2
+
+// IMU sample period, set by the PWM wrap below (150 MHz / 25 / 6000 = 1 kHz)
+#define IMU_DT 0.001f
+
+// Which gyro axis the racket rotates about in a forehand/backhand, and its
+// sign. Depends on how the board sits in the handle: watch the serial
+// printout while swinging and pick the axis with the big spikes.
+#define SWING_AXIS 2
+#define SWING_SIGN 1
+
+// Swing detector thresholds (deg/s on SWING_AXIS). A swing starts when the
+// rate crosses SWING_START_DPS and ends when it falls back below SWING_END_DPS.
+#define SWING_START_DPS   300.0f
+#define SWING_END_DPS     150.0f
+#define SWING_COOLDOWN_MS 300
+
+// Complementary filter weight on the gyro (Lab 3 used 0.999 at 1 kHz)
+#define GYRO_WEIGHT 0.999f
+// ################### END AI-GENERATED CODE ###################
+
+// Arrays in which raw measurements will be stored
+fix15 acceleration[3], gyro[3];
+
+// ################## BEGIN AI-GENERATED CODE ##################
+// Orientation from the complementary filter, degrees. Written by the core 1
+// ISR, read by core 0 (a 32-bit float store/load can't tear).
+volatile float pitch_deg = 0, roll_deg = 0 ;
+// Latest swing-axis rate, deg/s, for the printout
+volatile float swing_rate_dps = 0 ;
+
+// Swing events from the core 1 ISR to the core 0 send thread
+queue_t swing_queue ;
+
+// Serve button event, set by the button thread, cleared by the send thread
+volatile bool button_event = false ;
+
+// UDP: one PCB for sending to and receiving from the console
+static struct udp_pcb *remote_pcb ;
+static ip_addr_t console_addr ;
+static uint8_t tx_seq = 0 ;
+
+// ==================================================
+// Swing detector state, only touched by the ISR
+enum { SWING_IDLE, SWING_ACTIVE, SWING_COOLDOWN } ;
+static int swing_state = SWING_IDLE ;
+static float swing_peak ;
+static uint32_t swing_start_ms, swing_peak_ms, swing_cooldown_until ;
+
+static void detect_swing(float rate, uint32_t now_ms)
+{
+    float mag = fabsf(rate) ;
+    switch (swing_state) {
+    case SWING_IDLE:
+        if (mag > SWING_START_DPS) {
+            swing_state = SWING_ACTIVE ;
+            swing_peak = rate ;
+            swing_start_ms = swing_peak_ms = now_ms ;
+        }
+        break ;
+    case SWING_ACTIVE:
+        if (mag > fabsf(swing_peak)) {
+            swing_peak = rate ;
+            swing_peak_ms = now_ms ;
+        }
+        if (mag < SWING_END_DPS) {
+            // Swing finished: hand it to core 0. The timestamp is the moment of
+            // peak racket speed, which is the best guess at the contact time.
+            tennis_pkt_t pkt = {
+                .type = PKT_SWING,
+                .remote_ms = swing_peak_ms,
+                .peak_dps = (int16_t)swing_peak,
+                .duration_ms = (uint16_t)(now_ms - swing_start_ms),
+                .pitch_cdeg = (int16_t)(pitch_deg * 100),
+                .roll_cdeg = (int16_t)(roll_deg * 100),
+            } ;
+            queue_try_add(&swing_queue, &pkt) ;
+            swing_state = SWING_COOLDOWN ;
+            swing_cooldown_until = now_ms + SWING_COOLDOWN_MS ;
+        }
+        break ;
+    case SWING_COOLDOWN:
+        if ((int32_t)(now_ms - swing_cooldown_until) >= 0) swing_state = SWING_IDLE ;
+        break ;
+    }
+}
+// ################### END AI-GENERATED CODE ###################
+
+// Some paramters for PWM
+#define WRAPVAL 6000
+#define CLKDIV  25.0
+uint slice_num ;
+
+// Interrupt service routine
+void on_pwm_wrap() {
+
+    // Clear the interrupt flag that brought us here
+    pwm_clear_irq(pwm_gpio_to_slice_num(5));
+    gpio_put(ISR_GPIO, 1) ;
+
+    // Read the IMU
+    // NOTE! This is in 15.16 fixed point. Accel in g's, gyro in deg/s
+    // If you want these values in floating point, call fix2float15() on
+    // the raw measurements.
+    mpu6050_read_raw(acceleration, gyro);
+
+    // ################## BEGIN AI-GENERATED CODE ##################
+    // The RP2040's Cortex-M0+ has no FPU, so these floats (atan2f and sqrtf
+    // especially) run in software. Measure this ISR on ISR_GPIO; if it takes
+    // more than about half the 1 ms period, move the angle math out of the ISR
+    // or to fix15 (PLAN.md, remotes checklist).
+    float ax = fix2float15(acceleration[0]) ;
+    float ay = fix2float15(acceleration[1]) ;
+    float az = fix2float15(acceleration[2]) ;
+    float gx = fix2float15(gyro[0]) ;
+    float gy = fix2float15(gyro[1]) ;
+
+    // Complementary filter: integrate the gyro, and pull slowly toward the
+    // gravity direction from the accelerometer. Check the signs by tilting the
+    // board slowly: the gyro and accel terms must move the angle the same way.
+    float pitch_accel = atan2f(-ax, sqrtf(ay*ay + az*az)) * (180.0f / (float)M_PI) ;
+    float roll_accel  = atan2f(ay, az) * (180.0f / (float)M_PI) ;
+    pitch_deg = GYRO_WEIGHT * (pitch_deg + gy * IMU_DT) + (1.0f - GYRO_WEIGHT) * pitch_accel ;
+    roll_deg  = GYRO_WEIGHT * (roll_deg  + gx * IMU_DT) + (1.0f - GYRO_WEIGHT) * roll_accel ;
+
+    float rate = SWING_SIGN * fix2float15(gyro[SWING_AXIS]) ;
+    swing_rate_dps = rate ;
+    detect_swing(rate, to_ms_since_boot(get_absolute_time())) ;
+    // ################### END AI-GENERATED CODE ###################
+
+    gpio_put(ISR_GPIO, 0) ;
+}
+
+// ################## BEGIN AI-GENERATED CODE ##################
+// ==================================================
+// === networking (core 0)
+// ==================================================
+static int64_t haptic_off(alarm_id_t id, void *user_data)
+{
+    gpio_put(HAPTIC_PIN, 0) ;
+    return 0 ; // don't reschedule
+}
+
+// Runs in the lwIP background interrupt: keep it short
+static void udp_recv_callback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
+                              const ip_addr_t *addr, u16_t port)
+{
+    if (p == NULL) return ;
+    tennis_pkt_t pkt ;
+    if (p->tot_len == sizeof(pkt)) {
+        pbuf_copy_partial(p, &pkt, sizeof(pkt), 0) ;
+        if (pkt.magic == TENNIS_MAGIC && pkt.type == PKT_HAPTIC) {
+            gpio_put(HAPTIC_PIN, 1) ;
+            add_alarm_in_ms(pkt.duration_ms, haptic_off, NULL, true) ;
+        }
+    }
+    pbuf_free(p) ;
+}
+
+static void remote_udp_init(void)
+{
+    // The console's DHCP server hands out its own address as the gateway
+    ip_addr_copy_from_ip4(console_addr, *netif_ip_gw4(netif_default)) ;
+
+    cyw43_arch_lwip_begin() ;
+    remote_pcb = udp_new_ip_type(IPADDR_TYPE_ANY) ;
+    if (remote_pcb == NULL || udp_bind(remote_pcb, IP_ANY_TYPE, TENNIS_UDP_PORT) != ERR_OK) {
+        printf("UDP setup failed\n") ;
+    } else {
+        udp_recv(remote_pcb, udp_recv_callback, NULL) ;
+    }
+    cyw43_arch_lwip_end() ;
+}
+
+// Fill in the header fields and send one packet to the console
+static void send_packet(tennis_pkt_t *pkt)
+{
+    pkt->magic = TENNIS_MAGIC ;
+    pkt->player = PLAYER_ID ;
+    pkt->seq = tx_seq++ ;
+
+    // lwIP calls from thread context must hold the lwIP lock in threadsafe_background mode
+    cyw43_arch_lwip_begin() ;
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, sizeof(*pkt), PBUF_RAM) ;
+    if (p != NULL) {
+        memcpy(p->payload, pkt, sizeof(*pkt)) ;
+        err_t er = udp_sendto(remote_pcb, p, &console_addr, TENNIS_UDP_PORT) ;
+        pbuf_free(p) ;
+        if (er != ERR_OK) printf("Failed to send UDP packet! error=%d\n", er) ;
+    }
+    cyw43_arch_lwip_end() ;
+}
+
+// Sends swings as soon as core 1 detects them, button presses, and a heartbeat
+static PT_THREAD (protothread_send(struct pt *pt))
+{
+    PT_BEGIN(pt) ;
+    static uint32_t next_heartbeat_ms = 0 ;
+    static tennis_pkt_t pkt ;
+
+    while (1) {
+        PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event ||
+                           to_ms_since_boot(get_absolute_time()) >= next_heartbeat_ms) ;
+
+        if (queue_try_remove(&swing_queue, &pkt)) {
+            send_packet(&pkt) ;
+            printf("SWING peak %d dps, %u ms\n", pkt.peak_dps, pkt.duration_ms) ;
+        }
+        if (button_event) {
+            button_event = false ;
+            memset(&pkt, 0, sizeof(pkt)) ;
+            pkt.type = PKT_BUTTON ;
+            pkt.remote_ms = to_ms_since_boot(get_absolute_time()) ;
+            send_packet(&pkt) ;
+        }
+        uint32_t now = to_ms_since_boot(get_absolute_time()) ;
+        if (now >= next_heartbeat_ms) {
+            next_heartbeat_ms = now + HEARTBEAT_MS ;
+            memset(&pkt, 0, sizeof(pkt)) ;
+            pkt.type = PKT_HEARTBEAT ;
+            pkt.remote_ms = now ;
+            pkt.pitch_cdeg = (int16_t)(pitch_deg * 100) ;
+            pkt.roll_cdeg = (int16_t)(roll_deg * 100) ;
+            send_packet(&pkt) ;
+        }
+    }
+    PT_END(pt) ;
+}
+
+// Debounced serve button, polled every 10 ms. Sets button_event on each press.
+static PT_THREAD (protothread_button(struct pt *pt))
+{
+    PT_BEGIN(pt) ;
+    static bool was_pressed = false ;
+    while (1) {
+        PT_YIELD_usec(10000) ;
+        bool pressed = !gpio_get(SERVE_BUTTON_PIN) ;
+        if (pressed && !was_pressed) button_event = true ;
+        was_pressed = pressed ;
+    }
+    PT_END(pt) ;
+}
+
+// Orientation printout at 10 Hz, for the week 1 checkoff
+static PT_THREAD (protothread_print(struct pt *pt))
+{
+    PT_BEGIN(pt) ;
+    while (1) {
+        PT_YIELD_usec(100000) ;
+        printf("P%d pitch %7.1f  roll %7.1f  swing-axis %7.1f dps\n",
+               PLAYER_ID, pitch_deg, roll_deg, swing_rate_dps) ;
+    }
+    PT_END(pt) ;
+}
+// ################### END AI-GENERATED CODE ###################
+
+// Entry point for core 1: the IMU interrupt runs here so its I2C reads
+// never hold up the WiFi stack on core 0
+void core1_entry() {
+    ////////////////////////////////////////////////////////////////////////
+    ///////////////////////// PWM CONFIGURATION ////////////////////////////
+    ////////////////////////////////////////////////////////////////////////
+    // The PWM is only used as a 1 kHz timer: GPIO 4/5 are not switched to
+    // the PWM function, but slice 2 (the one connected to GPIO 5) still wraps.
+    slice_num = pwm_gpio_to_slice_num(5);
+
+    // Mask our slice's IRQ output into the PWM block's single interrupt line,
+    // and register our interrupt handler
+    pwm_clear_irq(slice_num);
+    pwm_set_irq_enabled(slice_num, true);
+    irq_set_exclusive_handler(PWM_IRQ_WRAP, on_pwm_wrap);
+    irq_set_enabled(PWM_IRQ_WRAP, true);
+
+    // This section configures the period of the PWM signals
+    pwm_set_wrap(slice_num, WRAPVAL) ;
+    pwm_set_clkdiv(slice_num, CLKDIV) ;
+
+    // Start the channel
+    pwm_set_mask_enabled((1u << slice_num));
+
+    // ################## BEGIN AI-GENERATED CODE ##################
+    // Nothing else to do on this core; the ISR does all the work
+    while (1) tight_loop_contents() ;
+    // ################### END AI-GENERATED CODE ###################
+}
+
+int main() {
+
+    // Overclock
+    set_sys_clock_khz(150000, true) ;
+
+    // Initialize stdio
+    stdio_init_all();
+
+    // ################## BEGIN AI-GENERATED CODE ##################
+    printf("Tennis remote, player %d\n", PLAYER_ID) ;
+
+    // Debug/IO pins
+    gpio_init(ISR_GPIO) ;
+    gpio_set_dir(ISR_GPIO, GPIO_OUT) ;
+    gpio_put(ISR_GPIO, 0) ;
+    gpio_init(HAPTIC_PIN) ;
+    gpio_set_dir(HAPTIC_PIN, GPIO_OUT) ;
+    gpio_put(HAPTIC_PIN, 0) ;
+    gpio_init(SERVE_BUTTON_PIN) ;
+    gpio_set_dir(SERVE_BUTTON_PIN, GPIO_IN) ;
+    gpio_pull_up(SERVE_BUTTON_PIN) ;
+
+    queue_init(&swing_queue, sizeof(tennis_pkt_t), 8) ;
+    // ################### END AI-GENERATED CODE ###################
+
+    ////////////////////////////////////////////////////////////////////////
+    ///////////////////////// I2C CONFIGURATION ////////////////////////////
+    i2c_init(I2C_CHAN, I2C_BAUD_RATE) ;
+    gpio_set_function(SDA_PIN, GPIO_FUNC_I2C) ;
+    gpio_set_function(SCL_PIN, GPIO_FUNC_I2C) ;
+
+    // MPU6050 initialization
+    mpu6050_reset();
+    mpu6050_read_raw(acceleration, gyro);
+
+    // Connect to WiFi (retries until the console's access point is up)
+    connectWifi(country, WIFI_SSID, WIFI_PASSWORD, auth) ;
+
+    // ################## BEGIN AI-GENERATED CODE ##################
+    remote_udp_init() ;
+    // ################### END AI-GENERATED CODE ###################
+
+    ////////////////////////////////////////////////////////////////////////
+    ///////////////////////////// ROCK AND ROLL ////////////////////////////
+    ////////////////////////////////////////////////////////////////////////
+    // Bruce Land: with protothreads, give core 0 a moment before starting core 1
+    sleep_ms(10) ;
+    // start core 1
+    multicore_reset_core1();
+    multicore_launch_core1(core1_entry);
+
+    // start core 0
+    // ################## BEGIN AI-GENERATED CODE ##################
+    pt_add_thread(protothread_send) ;
+    pt_add_thread(protothread_button) ;
+    pt_add_thread(protothread_print) ;
+    // ################### END AI-GENERATED CODE ###################
+    pt_schedule_start ;
+
+}

@@ -1,0 +1,65 @@
+{
+    // The firmware is one CMake project at the repo root (CMakeLists.txt ->
+    // firmware/); pick tennis_console / tennis_remote_p1 / tennis_remote_p2 in
+    // the CMake status bar, then F7 to build and the "Run Project" task to flash.
+    "cmake.sourceDirectory": "${workspaceFolder}",
+    "cmake.buildDirectory": "${workspaceFolder}/build",
+    // Every board in this project is a Pico W
+    "cmake.configureSettings": {
+        "PICO_BOARD": "pico_w"
+    },
+    // NOTE: the Pico extension hardcodes <workspace>/build for its status bar
+    // items, so this must stay "build" for the Board: / Pico SDK: pickers to work.
+
+    "cmake.generator": "Ninja",
+    "cmake.cmakePath": "${userHome}/.pico-sdk/cmake/v4.3.4/bin/cmake",
+    "cmake.configureOnOpen": true,
+    "cmake.configureOnEdit": false,
+    "cmake.automaticReconfigure": false,
+    "cmake.showSystemKits": false,
+
+    "cmake.options.statusBarVisibility": "visible",
+    "cmake.options.advanced": {
+        "build": { "statusBarVisibility": "visible" },
+        "buildTarget": { "statusBarVisibility": "visible" },
+        "launch": { "statusBarVisibility": "hidden" },
+        "debug": { "statusBarVisibility": "hidden" },
+        "variant": { "statusBarVisibility": "hidden" }
+    },
+
+    "C_Cpp.debugShortcut": false,
+
+    "raspberry-pi-pico.cmakeAutoConfigure": true,
+    "raspberry-pi-pico.useCmakeTools": true,
+    "raspberry-pi-pico.cmakePath": "${HOME}/.pico-sdk/cmake/v4.3.4/bin/cmake",
+    "raspberry-pi-pico.ninjaPath": "${HOME}/.pico-sdk/ninja/v1.13.2/ninja",
+
+    // Keep the web app's dependencies and build output out of search and the explorer
+    "search.exclude": {
+        "web/node_modules": true,
+        "web/dist": true,
+        "build": true,
+        "build-*": true
+    },
+    "files.watcherExclude": {
+        "**/web/node_modules/**": true,
+        "**/build/**": true,
+        "**/build-*/**": true
+    },
+
+    "terminal.integrated.env.osx": {
+        "PICO_SDK_PATH": "${env:HOME}/.pico-sdk/sdk/2.3.0",
+        "PICO_TOOLCHAIN_PATH": "${env:HOME}/.pico-sdk/toolchain/15_2_Rel1",
+        "PATH": "${env:HOME}/.pico-sdk/toolchain/15_2_Rel1/bin:${env:HOME}/.pico-sdk/picotool/2.3.0/picotool:${env:HOME}/.pico-sdk/cmake/v4.3.4/bin:${env:HOME}/.pico-sdk/ninja/v1.13.2:${env:PATH}"
+    },
+    "terminal.integrated.env.linux": {
+        "PICO_SDK_PATH": "${env:HOME}/.pico-sdk/sdk/2.3.0",
+        "PICO_TOOLCHAIN_PATH": "${env:HOME}/.pico-sdk/toolchain/15_2_Rel1",
+        "PATH": "${env:HOME}/.pico-sdk/toolchain/15_2_Rel1/bin:${env:HOME}/.pico-sdk/picotool/2.3.0/picotool:${env:HOME}/.pico-sdk/cmake/v4.3.4/bin:${env:HOME}/.pico-sdk/ninja/v1.13.2:${env:PATH}"
+    },
+    "terminal.integrated.env.windows": {
+        "PICO_SDK_PATH": "${env:USERPROFILE}/.pico-sdk/sdk/2.3.0",
+        "PICO_TOOLCHAIN_PATH": "${env:USERPROFILE}/.pico-sdk/toolchain/15_2_Rel1",
+        "Path": "${env:USERPROFILE}/.pico-sdk/toolchain/15_2_Rel1/bin;${env:USERPROFILE}/.pico-sdk/picotool/2.3.0/picotool;${env:USERPROFILE}/.pico-sdk/cmake/v4.3.4/bin;${env:USERPROFILE}/.pico-sdk/ninja/v1.13.2;${env:PATH}"
+    }
+}

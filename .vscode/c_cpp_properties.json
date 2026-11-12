@@ -1,0 +1,38 @@
+{
+    "configurations": [
+        {
+            "name": "Pico",
+
+            // Let CMake Tools feed cpptools the exact flags for each file.
+            // Without this, go-to-definition and IntelliSense fall back to the
+            // static includePath below and fail to resolve SDK headers.
+            "configurationProvider": "ms-vscode.cmake-tools",
+            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+
+            "includePath": [
+                "${workspaceFolder}/**",
+                "${userHome}/.pico-sdk/sdk/2.3.0/**"
+            ],
+            "forcedInclude": [
+                "${workspaceFolder}/build/generated/pico_base/pico/config_autogen.h",
+                "${userHome}/.pico-sdk/sdk/2.3.0/src/common/pico_base_headers/include/pico.h"
+            ],
+            "defines": [],
+            "compilerPath": "${userHome}/.pico-sdk/toolchain/15_2_Rel1/bin/arm-none-eabi-gcc",
+            "cStandard": "c17",
+            "cppStandard": "c++14",
+            "intelliSenseMode": "linux-gcc-arm",
+
+            // Symbol database for jumping into SDK sources that aren't part of
+            // the current translation unit.
+            "browse": {
+                "path": [
+                    "${workspaceFolder}",
+                    "${userHome}/.pico-sdk/sdk/2.3.0/src"
+                ],
+                "limitSymbolsToIncludedHeaders": false
+            }
+        }
+    ],
+    "version": 4
+}

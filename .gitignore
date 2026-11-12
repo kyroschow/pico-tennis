@@ -1,0 +1,13 @@
+# Firmware build trees: build/ (pico_w, the VS Code default) and build-*/ (e.g. build-pico2/)
+build/
+build-*/
+
+# Web app
+web/node_modules/
+web/dist/
+web/.vite/
+*.local
+
+# Editors / OS / Python
+.DS_Store
+__pycache__/

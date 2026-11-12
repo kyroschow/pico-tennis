@@ -1,0 +1,90 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            // Builds whichever target is selected in the CMake status bar (build/, pico_w).
+            "label": "Compile Project",
+            "type": "cmake",
+            "command": "build",
+            "group": { "kind": "build", "isDefault": true },
+            "presentation": { "reveal": "silent", "panel": "shared", "clear": true, "showReuseMessage": false },
+            "problemMatcher": "$gcc"
+        },
+        {
+            // Load the selected target over USB. No debug probe needed; put the
+            // board in BOOTSEL (double-tap reset) first, unless it's already
+            // running firmware that picotool can reboot.
+            "label": "Run Project",
+            "type": "process",
+            "command": "${env:HOME}/.pico-sdk/picotool/2.3.0/picotool/picotool",
+            "args": ["load", "${command:cmake.launchTargetPath}", "-fx"],
+            "dependsOn": "Compile Project",
+            "presentation": { "reveal": "always", "panel": "shared", "clear": true, "showReuseMessage": false },
+            "problemMatcher": [],
+            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/picotool/2.3.0/picotool/picotool.exe" }
+        },
+        {
+            // Program the selected target over SWD with the Raspberry Pi Debug Probe.
+            "label": "Flash",
+            "type": "process",
+            "command": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
+            "args": [
+                "-s", "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
+                "-f", "interface/cmsis-dap.cfg",
+                "-f", "target/${command:raspberry-pi-pico.getTarget}.cfg",
+                "-c", "adapter speed 5000; program \"${command:cmake.launchTargetPath}\" verify reset exit"
+            ],
+            "dependsOn": "Compile Project",
+            "problemMatcher": [],
+            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe" }
+        },
+        {
+            "label": "Rescue Reset",
+            "type": "process",
+            "command": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
+            "args": [
+                "-s", "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
+                "-f", "interface/cmsis-dap.cfg",
+                "-f", "target/${command:raspberry-pi-pico.getChip}-rescue.cfg",
+                "-c", "adapter speed 5000; reset halt; exit"
+            ],
+            "problemMatcher": [],
+            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe" }
+        },
+        {
+            "label": "Web: dev server",
+            "type": "shell",
+            "command": "npm run dev",
+            "options": { "cwd": "${workspaceFolder}/web" },
+            "isBackground": true,
+            "problemMatcher": {
+                "pattern": { "regexp": "^$" },
+                "background": { "activesBegins": "VITE", "beginsPattern": "VITE", "endsPattern": "Local:" }
+            }
+        },
+        {
+            "label": "Web: test",
+            "type": "shell",
+            "command": "npm test",
+            "options": { "cwd": "${workspaceFolder}/web" },
+            "group": "test",
+            "problemMatcher": []
+        },
+        {
+            // Prints the console's USB messages and pings it (needs: python3 -m pip install pyserial).
+            // Close the web page first; only one program can hold the port.
+            "label": "Serial dump (console USB)",
+            "type": "shell",
+            "command": "python3 tools/serial_dump.py ${input:consolePort} --haptic-on-swing",
+            "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        {
+            "id": "consolePort",
+            "type": "promptString",
+            "description": "Console USB serial port (ls /dev/cu.usbmodem*)",
+            "default": "/dev/cu.usbmodem1301"
+        }
+    ]
+}
