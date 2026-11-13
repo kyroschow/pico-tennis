@@ -11,3 +11,6 @@ web/.vite/
 # Editors / OS / Python
 .DS_Store
 __pycache__/
+
+# clangd index
+.cache/

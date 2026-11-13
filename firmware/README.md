@@ -90,6 +90,33 @@ Run this from the repo root. It prints every remote packet, the round-trip time
 once a second, and the console's hello log. With `--haptic-on-swing`, each swing
 buzzes the remote that made it. Close the web page and any serial monitor first.
 
+## When the console doesn't see a remote
+
+Work from the WiFi link inward:
+
+1. **Is the remote running?** Its onboard LED is driven by the WiFi chip:
+   - **off for good:** firmware not running. It's in BOOTSEL, or it was flashed
+     with an image for the wrong chip (a Pico 2 image "copies 100%" and then
+     does nothing).
+   - **on for up to 10 s, then off for 1 s, repeating:** trying to join
+     `PicoTennis` and failing.
+   - **solid on:** joined.
+2. **What does the remote say?** Plug it into the laptop and open its USB serial
+   port at 115200, for example with the VS Code Serial Monitor. Once a second it
+   prints `P1 WiFi <up | network not found | bad password | ...>, IP ..., IMU <ready | NOT RESPONDING>`.
+   - `network not found` means the console's access point isn't up or the SSIDs
+     differ. Both boards must be built from the same `tennis_net.h`.
+   - `bad password` means the passwords differ.
+   - `IMU NOT RESPONDING` means check SDA (GP8), SCL (GP9), 3V3, and GND.
+     WiFi and heartbeats still work without the IMU.
+3. **What does the console say?** Each change in the access point's station list
+   is printed on the UART and sent to the page as a `LOG`. The page shows it as
+   `console: N station(s) on PicoTennis <MACs>`.
+   - **Station joined, but the page shows the player as `auto`:** the remote's
+     packets aren't arriving or aren't forwarded. Check the page's message
+     counter, or run `tools/serial_dump.py`.
+   - **No station:** go back to step 2.
+
 ## First things to tune
 
 - `remote.c`: `SWING_AXIS`/`SWING_SIGN` once the board is in the handle (watch

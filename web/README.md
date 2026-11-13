@@ -26,15 +26,8 @@ npm run dev          # http://localhost:5173 (localhost counts as secure, so Web
 3. Turn on the remotes. Each player's HUD label changes from `auto` to `remote`
    once that remote's heartbeats arrive.
 
-Without hardware, use the keyboard:
-
-| | Forehand | Backhand | Serve |
-|---|---|---|---|
-| P1 (near) | F | D | Space |
-| P2 (far) | J | K | Enter |
-
-A player with no remote and no recent key presses is played by the placeholder
-auto-player, so the page always shows a running rally.
+A player whose remote isn't connected is played by the placeholder auto-player.
+The remotes are the only human control.
 
 ## Scripts
 
@@ -52,7 +45,7 @@ auto-player, so the page always shows a running rally.
 index.html              canvas, HUD panels, Connect / Forget / Fullscreen
 src/protocol.ts         message layouts mirrored from web_proto.h / tennis_net.h, COBS, CRC-16
 src/serial.ts           Web Serial: choose/reconnect/forget, read loop, writes, PING every second
-src/input.ts            remote packets + keyboard fallback -> input queue; who's controlled
+src/input.ts            remote packets -> input queue; which players have a remote
 src/game/constants.ts   court, physics, hit-window and camera constants (from console.c)
 src/game/sim.ts         fixed 60 Hz simulation: ball physics, hit window, serve, points
 src/scene/              Three.js: renderer + VGA-matched camera, court, net, ball, players

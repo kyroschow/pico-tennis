@@ -268,6 +268,44 @@ static void page_rx_byte(uint8_t b)
     page_rx_overflow = false;
 }
 
+// ==================================================
+// === access point status
+// ==================================================
+// Which stations (remotes) have joined the access point. A remote that has
+// joined but sends nothing points at the remote's firmware; one that never
+// joins points at WiFi (wrong SSID/password, wrong firmware, not powered).
+#define AP_MAX_LISTED 4
+static bool ap_status_dirty = true;   // report again, e.g. when a page connects
+
+static PT_THREAD (protothread_ap_status(struct pt *pt))
+{
+    PT_BEGIN(pt);
+    static int last_count = -1;
+    PT_INTERVAL_INIT();
+    while (1) {
+        PT_YIELD_INTERVAL(1000000);
+        uint8_t macs[AP_MAX_LISTED * 6];
+        int count = AP_MAX_LISTED;
+        cyw43_arch_lwip_begin();
+        cyw43_wifi_ap_get_stas(&cyw43_state, &count, macs);
+        cyw43_arch_lwip_end();
+        if (count == last_count && !ap_status_dirty) continue;
+        last_count = count;
+        ap_status_dirty = false;
+
+        char list[AP_MAX_LISTED * 18 + 1] = "";
+        int listed = count < AP_MAX_LISTED ? count : AP_MAX_LISTED;
+        for (int i = 0; i < listed; i++) {
+            const uint8_t *m = &macs[6 * i];
+            snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%02x:%02x:%02x:%02x:%02x:%02x",
+                     i ? " " : "", m[0], m[1], m[2], m[3], m[4], m[5]);
+        }
+        printf("%d station(s) on %s %s\n", count, TENNIS_SSID, list);
+        page_log("%d station(s) on %s %s", count, TENNIS_SSID, list);
+    }
+    PT_END(pt);
+}
+
 // Runs TinyUSB and reads from the page. All TinyUSB calls stay on core 0 in
 // protothreads, which never interrupt each other: TinyUSB isn't thread-safe.
 static PT_THREAD (protothread_page_link(struct pt *pt))
@@ -281,6 +319,7 @@ static PT_THREAD (protothread_page_link(struct pt *pt))
         if (up && !was_up) {
             printf("page connected\n");
             page_log("Pico Tennis console, protocol v%d", WEB_PROTO_VERSION);
+            ap_status_dirty = true;   // tell the new page who has joined the access point
         } else if (!up && was_up) {
             printf("page disconnected (%lu sends refused, %lu bad messages)\n",
                    (unsigned long)page_tx_full, (unsigned long)page_rx_bad);
@@ -358,6 +397,7 @@ int main(){
 
   pt_add_thread(protothread_remote_rx);
   pt_add_thread(protothread_page_link);
+  pt_add_thread(protothread_ap_status);
   // ################### END AI-GENERATED CODE ###################
 
   // start scheduler

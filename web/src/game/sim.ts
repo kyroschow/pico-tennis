@@ -50,8 +50,8 @@ export class TennisSim {
   private pending: GameEvent[] = [];
 
   /**
-   * isControlled(p): true while player p has a live input (remote or
-   * keyboard). Uncontrolled players are the placeholder auto-player.
+   * isControlled(p): true while player p's remote is connected.
+   * Uncontrolled players are the placeholder auto-player.
    */
   constructor(
     private readonly isControlled: (p: number) => boolean,

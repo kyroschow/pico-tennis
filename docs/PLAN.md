@@ -63,7 +63,7 @@ pico-tennis/
 | Protocol (`firmware/common/web_proto.h`, `firmware/common/cobs.c`) | Written; COBS, CRC, and both message directions tested on the laptop against `tools/serial_dump.py` |
 | `tools/serial_dump.py` | Written; tested on the laptop, not yet against a board |
 | Remotes | Unchanged code, comments updated; builds for `pico_w`; ISR timing not yet measured |
-| Web app (`web/`) | Baseline written: Web Serial link, protocol, game logic ported from `console.c`, keyboard fallback, Three.js view matching the old VGA picture. 16 Vitest tests pass; type check and build pass; a headless Chrome run shows auto-rallies. **Not yet tested against a console**, not a git repo yet, no sound |
+| Web app (`web/`) | Baseline written: Web Serial link, protocol, game logic ported from `console.c`, Three.js view matching the old VGA picture. 16 Vitest tests pass; type check and build pass; a headless Chrome run shows auto-rallies. **Not yet tested against a console**, not a git repo yet, no sound |
 
 ## What changes at a glance
 
@@ -585,9 +585,8 @@ camera.rotation.x = -35 * Math.PI / 180;
 - **Develop.** Run `npm run dev` and open the `http://localhost:5173` URL it prints.
   Vite reloads modules on save. A full reload drops the serial connection, so
   reconnect with **Connect** or let `getPorts()` reconnect automatically.
-- **Without hardware.** A keyboard fallback in `input.ts` (for example, F for a
-  forehand, J for a backhand, and Space to serve) lets the game run without the
-  console.
+- **Without hardware.** Players without a connected remote are played by the
+  auto-player, so the page always shows a rally. The remotes are the only human control.
 - **Test.** `npx vitest` runs `test/protocol.test.ts` (the test vectors above, COBS
   round trips of 0–254 bytes) and `test/sim.test.ts`.
 - **Deploy.**
@@ -659,7 +658,7 @@ The remotes and the network come first, as the proposal says.
 3. **Serial page.** Build `serial.ts`, `input.ts`, and `hud.ts`: Connect, remote
    status, the round-trip time, and a text log of swings.
 4. **Game logic.** Port `src/game/` from the old `console.c` and test it in Vitest.
-   With the keyboard fallback, a text or 2D debug view shows rallies working.
+   The auto-player shows rallies working before any remote is connected.
 5. **Basic 3D scene.** Add the court, net, ball with its blob shadow, and box players,
    with the camera matched to the old VGA view.
 6. **Sound.** Port the effect table to `audio.ts`, then send `HAPTIC` on hits.

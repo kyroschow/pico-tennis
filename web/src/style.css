@@ -71,20 +71,7 @@ button {
 button:hover:not(:disabled) { background: #374151; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 
-#help {
-  bottom: var(--gutter);
-  left: var(--gutter);
-  right: var(--gutter);
-  width: fit-content;
-  max-width: calc(100vw - 2 * var(--gutter));
-}
 
-kbd {
-  border: 1px solid var(--muted);
-  border-radius: 3px;
-  padding: 0 4px;
-  color: var(--text);
-}
 
 @media (max-width: 640px) {
   #score { font-size: 15px; }

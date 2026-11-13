@@ -15,7 +15,6 @@ const MAX_FRAME_MS = 250;   // after a stall (e.g. a background tab), don't try 
 const HAPTIC_HIT_MS = 60;
 
 const inputs = new Inputs();
-inputs.attachKeyboard(window);
 
 let linkStatus: LinkStatus = { kind: 'idle' };
 let lastLog = '';

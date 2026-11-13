@@ -36,6 +36,11 @@ Code OUTSIDE the banners is Hunter Adams' MPU6050 demo (the PWM-wrap IMU
 interrupt and its configuration, the I2C setup) and the WiFi/UDP demo (the
 receive-callback and send pattern), moved into this file.
 
+On 2026-11-12 Claude Code (Anthropic, Claude Opus 5.5) moved the demo's I2C
+setup and MPU6050 init from main() into core1_entry() (unchanged), so WiFi
+comes first, and added the I2C pull-ups, the imu_ready flag and the once-a-
+second WiFi/IMU status line (inside banners).
+
 The complementary filter follows the form used in Lab 3; swing detection is
 a placeholder threshold detector, meant to be tuned or replaced in week 1.
 */
@@ -102,6 +107,11 @@ fix15 acceleration[3], gyro[3];
 volatile float pitch_deg = 0, roll_deg = 0 ;
 // Latest swing-axis rate, deg/s, for the printout
 volatile float swing_rate_dps = 0 ;
+// Set by core 1 once the MPU6050 has answered its init writes; stays false if
+// the I2C bus is stuck, which the status line reports
+volatile bool imu_ready = false ;
+// WHO_AM_I value the MPU6050 returned at init, or -1 if the I2C transfer failed
+volatile int imu_who_am_i = -1 ;
 
 // Swing events from the core 1 ISR to the core 0 send thread
 queue_t swing_queue ;
@@ -112,6 +122,10 @@ volatile bool button_event = false ;
 // UDP: one PCB for sending to and receiving from the console
 static struct udp_pcb *remote_pcb ;
 static ip_addr_t console_addr ;
+// ################## BEGIN AI-GENERATED CODE ##################
+// For the status line: UDP packets handed to lwIP, and ones it refused
+static uint32_t packets_sent = 0, packets_failed = 0 ;
+// ################### END AI-GENERATED CODE ###################
 static uint8_t tx_seq = 0 ;
 
 // ==================================================
@@ -261,6 +275,13 @@ static void send_packet(tennis_pkt_t *pkt)
         err_t er = udp_sendto(remote_pcb, p, &console_addr, TENNIS_UDP_PORT) ;
         pbuf_free(p) ;
         if (er != ERR_OK) printf("Failed to send UDP packet! error=%d\n", er) ;
+        // ################## BEGIN AI-GENERATED CODE ##################
+        if (er == ERR_OK) packets_sent++ ; else packets_failed++ ;
+        // ################### END AI-GENERATED CODE ###################
+    } else {
+        // ################## BEGIN AI-GENERATED CODE ##################
+        packets_failed++ ;
+        // ################### END AI-GENERATED CODE ###################
     }
     cyw43_arch_lwip_end() ;
 }
@@ -319,18 +340,63 @@ static PT_THREAD (protothread_button(struct pt *pt))
 static PT_THREAD (protothread_print(struct pt *pt))
 {
     PT_BEGIN(pt) ;
+    static int n = 0 ;
     while (1) {
         PT_YIELD_usec(100000) ;
-        printf("P%d pitch %7.1f  roll %7.1f  swing-axis %7.1f dps\n",
-               PLAYER_ID, pitch_deg, roll_deg, swing_rate_dps) ;
+        // Once a second, the WiFi link and IMU state (also the first thing to
+        // check when the console doesn't see this remote)
+        if (n++ % 10 == 0) {
+            int link = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) ;
+            printf("P%d WiFi %s, IP %s, sent %lu packets (%lu failed), IMU %s (WHO_AM_I %d)\n", PLAYER_ID,
+                   link == CYW43_LINK_UP ? "up" : link == CYW43_LINK_JOIN ? "joined, no IP" :
+                   link == CYW43_LINK_NOIP ? "no IP" : link == CYW43_LINK_BADAUTH ? "bad password" :
+                   link == CYW43_LINK_NONET ? "network not found" : "down",
+                   ip4addr_ntoa(netif_ip_addr4(netif_default)),
+                   (unsigned long)packets_sent, (unsigned long)packets_failed,
+                   imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / 3V3 / GND)",
+                   imu_who_am_i) ;
+        }
+        if (imu_ready) {
+            printf("P%d pitch %7.1f  roll %7.1f  swing-axis %7.1f dps\n",
+                   PLAYER_ID, pitch_deg, roll_deg, swing_rate_dps) ;
+        }
     }
     PT_END(pt) ;
 }
 // ################### END AI-GENERATED CODE ###################
 
-// Entry point for core 1: the IMU interrupt runs here so its I2C reads
-// never hold up the WiFi stack on core 0
+// Entry point for core 1: the IMU setup and interrupt run here, so a missing
+// or stuck IMU (an I2C call that never returns) can't stop core 0 from
+// joining WiFi and sending heartbeats
 void core1_entry() {
+    ////////////////////////////////////////////////////////////////////////
+    ///////////////////////// I2C CONFIGURATION ////////////////////////////
+    i2c_init(I2C_CHAN, I2C_BAUD_RATE) ;
+    gpio_set_function(SDA_PIN, GPIO_FUNC_I2C) ;
+    gpio_set_function(SCL_PIN, GPIO_FUNC_I2C) ;
+    // ################## BEGIN AI-GENERATED CODE ##################
+    // Weak internal pull-ups, so the bus idles high even if the IMU breakout
+    // (which normally has its own pull-ups) is missing or disconnected
+    gpio_pull_up(SDA_PIN) ;
+    gpio_pull_up(SCL_PIN) ;
+    // ################### END AI-GENERATED CODE ###################
+
+    // MPU6050 initialization
+    mpu6050_reset();
+    mpu6050_read_raw(acceleration, gyro);
+
+    // ################## BEGIN AI-GENERATED CODE ##################
+    // mpu6050_reset()/read_raw() ignore I2C errors, so ask the chip who it is:
+    // a real MPU6050 answers WHO_AM_I (0x75) with 0x68 (clones vary). A NACK
+    // or a stuck bus fails the transfer, and the readings would be garbage.
+    uint8_t who_reg = 0x75 ;
+    uint8_t who = 0 ;
+    int w = i2c_write_timeout_us(I2C_CHAN, ADDRESS, &who_reg, 1, true, 10000) ;
+    int r = i2c_read_timeout_us(I2C_CHAN, ADDRESS, &who, 1, false, 10000) ;
+    imu_who_am_i = (w == 1 && r == 1) ? who : -1 ;
+    imu_ready = (imu_who_am_i >= 0) ;
+    // ################### END AI-GENERATED CODE ###################
+
     ////////////////////////////////////////////////////////////////////////
     ///////////////////////// PWM CONFIGURATION ////////////////////////////
     ////////////////////////////////////////////////////////////////////////
@@ -383,17 +449,8 @@ int main() {
     queue_init(&swing_queue, sizeof(tennis_pkt_t), 8) ;
     // ################### END AI-GENERATED CODE ###################
 
-    ////////////////////////////////////////////////////////////////////////
-    ///////////////////////// I2C CONFIGURATION ////////////////////////////
-    i2c_init(I2C_CHAN, I2C_BAUD_RATE) ;
-    gpio_set_function(SDA_PIN, GPIO_FUNC_I2C) ;
-    gpio_set_function(SCL_PIN, GPIO_FUNC_I2C) ;
-
-    // MPU6050 initialization
-    mpu6050_reset();
-    mpu6050_read_raw(acceleration, gyro);
-
-    // Connect to WiFi (retries until the console's access point is up)
+    // Connect to WiFi first (retries until the console's access point is up).
+    // The I2C/IMU setup now runs on core 1 (core1_entry).
     connectWifi(country, WIFI_SSID, WIFI_PASSWORD, auth) ;
 
     // ################## BEGIN AI-GENERATED CODE ##################

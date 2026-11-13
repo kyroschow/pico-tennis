@@ -15,7 +15,7 @@ export interface HudState {
   lastLog: string;
 }
 
-const SOURCE_LABEL: Record<InputSource, string> = { remote: 'remote', keyboard: 'keyboard', auto: 'auto' };
+const SOURCE_LABEL: Record<InputSource, string> = { remote: 'remote', auto: 'auto' };
 
 function el(id: string): HTMLElement {
   const e = document.getElementById(id);

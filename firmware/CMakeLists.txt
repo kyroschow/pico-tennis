@@ -81,6 +81,12 @@ function(tennis_remote TARGET PLAYER)
 
     target_compile_definitions(${TARGET} PRIVATE PLAYER_ID=${PLAYER})
 
+    # printf goes to both the UART and USB, so plugging a remote into the laptop
+    # shows its WiFi/IMU status without a debug probe. USB stdio also lets
+    # picotool reboot it into BOOTSEL for flashing.
+    pico_enable_stdio_usb(${TARGET} 1)
+    pico_enable_stdio_uart(${TARGET} 1)
+
     target_link_libraries(${TARGET} PRIVATE
             pico_cyw43_arch_lwip_threadsafe_background
             pico_stdlib
