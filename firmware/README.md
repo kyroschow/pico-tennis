@@ -76,8 +76,39 @@ Probe's UART RX, plus GND.
 
   TinyUSB isn't thread-safe, so all USB calls stay in these protothreads.
 - **Remote.** Core 1 reads the IMU at 1 kHz (PWM-wrap interrupt, as in the IMU
-  demo) and runs the filter and the swing detector. Core 0 runs WiFi. Swings
-  cross between the cores through a `queue_t`.
+  demo) and runs the filter and the swing detector. Between interrupts it serves
+  the IMU dashboard (below). Core 0 runs WiFi. Swings cross between the cores
+  through a `queue_t`. Core 1 starts before the WiFi join, so the IMU and the
+  dashboard work with no console running.
+
+## Watch the IMU during a swing
+
+Plug a remote into the laptop, run the web app (`cd web && npm run dev`), and
+open `http://localhost:5173/imu.html`. Click **Connect** and pick the remote's
+port. Close any serial monitor on that port first. The page asks the remote to
+stream (`imu 1`), and the remote sends its low-passed accel and gyro readings at
+500 Hz as text lines on its USB serial port. The page plots them like the Lab 3
+VGA plots: gyro on top, accel below, x/y/z in white/red/green.
+
+- **Low-pass.** It's Lab 3's `x += (raw - x) >> k`, run in the ISR on every
+  1 kHz sample. Pick `k` on the page (`lpf k`). The default is 3 (time constant
+  ~7.5 ms). Lab 3's accelerometer used 5 (~32 ms), which blurs a 100 ms swing.
+  Use 0 to see the raw readings.
+- **Catching a swing.** With **Freeze on swing** on, the plot stops shortly
+  after any gyro axis passes the threshold, with the swing in view. Then use
+  ←/→ to step through, **Save CSV** to keep it, and Space to resume. Yellow
+  lines mark where the firmware's swing detector fired. The side panel names the
+  gyro axis and sign with the largest rotation, to compare with `SWING_AXIS` and
+  `SWING_SIGN`.
+- **Wire format** (`remote.c`, "IMU dashboard"; `web/src/imu/lines.ts`):
+  `$I,tick,ax,ay,az,gx,gy,gz` with accel in mg and gyro in 0.1 °/s, `$S` swing
+  marks, and a `$C` settings line every second. Lines without a `$` are the
+  remote's usual `printf` output, and the page shows them as a log. The data
+  lines go to the USB driver only, since the UART at 115200 baud can't carry
+  them.
+
+`web/imu.html?demo` plays synthetic swings, for working on the page without a
+remote.
 
 ## Test without the web page
 
@@ -119,8 +150,8 @@ Work from the WiFi link inward:
 
 ## First things to tune
 
-- `remote.c`: `SWING_AXIS`/`SWING_SIGN` once the board is in the handle (watch
-  the UART printout while swinging), and the `SWING_*_DPS` thresholds.
+- `remote.c`: `SWING_AXIS`/`SWING_SIGN` once the board is in the handle, and the
+  `SWING_*_DPS` thresholds. Use the IMU dashboard (above) while swinging.
 - `remote.c`: measure the IMU ISR on GPIO 2. The RP2040 has no FPU, so its
   floats run in software.
 - `tennis_net.h`: the SSID and password, so you don't collide with other groups.

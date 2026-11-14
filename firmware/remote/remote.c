@@ -20,7 +20,8 @@
  *
  * RESOURCES USED
  *  - Core 0: CYW43 + lwIP (background IRQ), protothreads for networking
- *  - Core 1: PWM slice 2 wrap interrupt at 1 kHz for the IMU (no PWM pins used)
+ *  - Core 1: PWM slice 2 wrap interrupt at 1 kHz for the IMU (no PWM pins used);
+ *    between interrupts, the IMU dashboard stream over USB (web/imu.html)
  *  - I2C0 at 400 kHz
  */
 
@@ -40,6 +41,11 @@ On 2026-11-12 Claude Code (Anthropic, Claude Opus 5.5) moved the demo's I2C
 setup and MPU6050 init from main() into core1_entry() (unchanged), so WiFi
 comes first, and added the I2C pull-ups, the imu_ready flag and the once-a-
 second WiFi/IMU status line (inside banners).
+
+On 2026-11-13 Claude Code (Anthropic, Claude Opus 5.5) added the IMU
+dashboard stream (low-pass in the ISR, the core 1 print loop, the swing
+marks) and moved the demo's core 1 launch ahead of the WiFi join (inside
+banners).
 
 The complementary filter follows the form used in Lab 3; swing detection is
 a placeholder threshold detector, meant to be tuned or replaced in week 1.
@@ -70,6 +76,10 @@ a placeholder threshold detector, meant to be tuned or replaced in week 1.
 #include "pt_cornell_rp2040_v1_4.h"
 
 // ################## BEGIN AI-GENERATED CODE ##################
+// The USB stdio driver, written to directly by the IMU dashboard
+#include "pico/stdio_usb.h"
+#include "pico/stdio/driver.h"
+
 #ifndef PLAYER_ID
 #error "PLAYER_ID must be 1 or 2 (set by the tennis_remote_p1/p2 targets)"
 #endif
@@ -96,6 +106,16 @@ a placeholder threshold detector, meant to be tuned or replaced in week 1.
 
 // Complementary filter weight on the gyro (Lab 3 used 0.999 at 1 kHz)
 #define GYRO_WEIGHT 0.999f
+
+// IMU dashboard (web/imu.html): low-passed accel and gyro streamed over USB.
+// The low-pass is Lab 3's first-order filter, x += (raw - x) >> shift, run on
+// every 1 kHz sample. Shift 0 is unfiltered; Lab 3 used 5 on the accelerometer
+// (time constant ~32 ms), which smooths a ~100 ms swing too much to read, so
+// the default is lighter. The page can change it ("lpf N").
+#define DASH_LPF_SHIFT_DEFAULT 3     // time constant ~8 ms
+#define DASH_LPF_SHIFT_MAX     8
+#define DASH_DECIMATE          2     // stream every 2nd sample: 500 Hz
+#define DASH_RATE_HZ           (1000 / DASH_DECIMATE)
 // ################### END AI-GENERATED CODE ###################
 
 // Arrays in which raw measurements will be stored
@@ -115,6 +135,26 @@ volatile int imu_who_am_i = -1 ;
 
 // Swing events from the core 1 ISR to the core 0 send thread
 queue_t swing_queue ;
+
+// ---- IMU dashboard state (all on core 1: the ISR fills dash_queue, the
+// core 1 loop prints it) ----
+// Low-passed accel (g) and gyro (deg/s), fix15, updated every ISR
+static fix15 accel_lp[3], gyro_lp[3] ;
+static volatile int dash_lpf_shift = DASH_LPF_SHIFT_DEFAULT ;
+// True while a page has asked for the stream; cleared when USB disconnects
+static volatile bool dash_streaming = false ;
+// ISR sample counter: one tick per 1 kHz IMU sample, the stream's time base
+static volatile uint32_t imu_tick = 0 ;
+
+enum { DASH_SAMPLE, DASH_SWING } ;
+typedef struct {
+    uint8_t  kind ;
+    uint32_t tick ;      // imu_tick of the sample, or of the swing's peak
+    fix15    v[6] ;      // sample: ax ay az (g), gx gy gz (deg/s)
+                         // swing: v[0] = peak deg/s, v[1] = duration ms (plain ints)
+} dash_entry_t ;
+static queue_t dash_queue ;
+static uint32_t dash_dropped = 0 ;   // entries lost because the queue was full
 
 // Serve button event, set by the button thread, cleared by the send thread
 volatile bool button_event = false ;
@@ -163,6 +203,13 @@ static void detect_swing(float rate, uint32_t now_ms)
                 .roll_cdeg = (int16_t)(roll_deg * 100),
             } ;
             queue_try_add(&swing_queue, &pkt) ;
+            // Mark the swing on the dashboard, at the sample of peak rate
+            if (dash_streaming) {
+                dash_entry_t mark = { .kind = DASH_SWING, .tick = imu_tick - (now_ms - swing_peak_ms) } ;
+                mark.v[0] = (fix15)swing_peak ;
+                mark.v[1] = (fix15)(now_ms - swing_start_ms) ;
+                if (!queue_try_add(&dash_queue, &mark)) dash_dropped++ ;
+            }
             swing_state = SWING_COOLDOWN ;
             swing_cooldown_until = now_ms + SWING_COOLDOWN_MS ;
         }
@@ -214,6 +261,25 @@ void on_pwm_wrap() {
     float rate = SWING_SIGN * fix2float15(gyro[SWING_AXIS]) ;
     swing_rate_dps = rate ;
     detect_swing(rate, to_ms_since_boot(get_absolute_time())) ;
+
+    // Dashboard: Lab 3's first-order low-pass on all six axes, every sample
+    // (so the filter's time constant doesn't depend on the stream rate), then
+    // every DASH_DECIMATE-th sample goes to the core 1 loop for printing.
+    // >> on a negative fix15 is an arithmetic shift in GCC, as in Lab 3.
+    int shift = dash_lpf_shift ;
+    for (int i = 0 ; i < 3 ; i++) {
+        accel_lp[i] += (acceleration[i] - accel_lp[i]) >> shift ;
+        gyro_lp[i]  += (gyro[i] - gyro_lp[i]) >> shift ;
+    }
+    imu_tick++ ;
+    if (dash_streaming && imu_tick % DASH_DECIMATE == 0) {
+        dash_entry_t s = { .kind = DASH_SAMPLE, .tick = imu_tick } ;
+        for (int i = 0 ; i < 3 ; i++) {
+            s.v[i] = accel_lp[i] ;
+            s.v[3 + i] = gyro_lp[i] ;
+        }
+        if (!queue_try_add(&dash_queue, &s)) dash_dropped++ ;
+    }
     // ################### END AI-GENERATED CODE ###################
 
     gpio_put(ISR_GPIO, 0) ;
@@ -356,12 +422,140 @@ static PT_THREAD (protothread_print(struct pt *pt))
                    imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / 3V3 / GND)",
                    imu_who_am_i) ;
         }
-        if (imu_ready) {
+        // The dashboard plots these itself, so don't flood its log
+        if (imu_ready && !dash_streaming) {
             printf("P%d pitch %7.1f  roll %7.1f  swing-axis %7.1f dps\n",
                    PLAYER_ID, pitch_deg, roll_deg, swing_rate_dps) ;
         }
     }
     PT_END(pt) ;
+}
+// ################### END AI-GENERATED CODE ###################
+
+// ################## BEGIN AI-GENERATED CODE ##################
+// ==================================================
+// === IMU dashboard (core 1)
+// ==================================================
+// web/imu.html talks to this over the remote's USB serial port. Lines from
+// the remote that start with '$' are data; everything else is ordinary
+// printf text, which the page shows as a log:
+//   $I,<tick>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>   low-passed sample; accel in mg,
+//                                             gyro in 0.1 deg/s, tick = 1 ms
+//   $S,<tick>,<peak dps>,<duration ms>        the swing detector fired; tick of the peak
+//   $C,<player>,<rate Hz>,<lpf shift>,<gyro FS dps>,<accel FS g>,
+//      <swing axis>,<swing sign>,<start dps>,<end dps>,<dropped>   settings, every second
+// Commands from the page, one per line:
+//   imu 1 | imu 0     start or stop the stream
+//   lpf <0..8>        low-pass shift
+//
+// The data lines go to the USB driver directly (one call per batch, so a
+// batch is never split), not through printf: printf also writes to the UART
+// at 115200 baud, which can't keep up with 500 lines a second. A printf from
+// core 0 may still land in the middle of a text line, so the page treats a
+// '$' anywhere in a line as the start of a data record.
+
+static void dash_write(const char *s, int len)
+{
+    if (len > 0) stdio_usb.out_chars(s, len) ;
+}
+
+static int dash_format_config(char *buf, int size)
+{
+    return snprintf(buf, size, "$C,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lu\n",
+                    PLAYER_ID, DASH_RATE_HZ, dash_lpf_shift, GYRO_FS_DPS, ACCEL_FS_G,
+                    SWING_AXIS, SWING_SIGN, (int)SWING_START_DPS, (int)SWING_END_DPS,
+                    (unsigned long)dash_dropped) ;
+}
+
+static void dash_command(const char *line)
+{
+    char buf[96] ;
+    int n ;
+    if (sscanf(line, "imu %d", &n) == 1) {
+        if (n && !dash_streaming) {
+            dash_entry_t e ;
+            while (queue_try_remove(&dash_queue, &e)) ;   // nothing stale from a previous stream
+            dash_dropped = 0 ;
+        }
+        dash_streaming = (n != 0) ;
+    } else if (sscanf(line, "lpf %d", &n) == 1 && n >= 0 && n <= DASH_LPF_SHIFT_MAX) {
+        dash_lpf_shift = n ;
+    } else {
+        int len = snprintf(buf, sizeof(buf), "dashboard: unknown command '%.40s'\n", line) ;
+        dash_write(buf, len < (int)sizeof(buf) ? len : (int)sizeof(buf) - 1) ;
+        return ;
+    }
+    dash_write(buf, dash_format_config(buf, sizeof(buf))) ;
+}
+
+// Collect command bytes from USB; returns when nothing more is waiting
+static void dash_read_commands(void)
+{
+    static char line[48] ;
+    static int len = 0 ;
+    char chunk[16] ;
+    int n ;
+    while ((n = stdio_usb.in_chars(chunk, sizeof(chunk))) > 0) {
+        for (int i = 0 ; i < n ; i++) {
+            char c = chunk[i] ;
+            if (c == '\n' || c == '\r') {
+                if (len > 0) {
+                    line[len] = 0 ;
+                    dash_command(line) ;
+                }
+                len = 0 ;
+            } else if (len < (int)sizeof(line) - 1) {
+                line[len++] = c ;
+            }
+        }
+    }
+}
+
+// Format queued samples and swing marks, several lines per USB write
+static void dash_print_queued(void)
+{
+    static char out[512] ;
+    int used = 0 ;
+    dash_entry_t e ;
+    // Stop with room for one more line (the longest is under 64 characters)
+    while (used < (int)sizeof(out) - 64 && queue_try_remove(&dash_queue, &e)) {
+        if (e.kind == DASH_SAMPLE) {
+            // fix15 -> mg and 0.1 deg/s. Fits in 32 bits: 16 g * 2^16 * 1000
+            // and 2000 deg/s * 2^16 * 10 are both under 2^31.
+            used += snprintf(out + used, sizeof(out) - used, "$I,%lu,%d,%d,%d,%d,%d,%d\n",
+                             (unsigned long)e.tick,
+                             (int)((e.v[0] * 1000) >> 16), (int)((e.v[1] * 1000) >> 16), (int)((e.v[2] * 1000) >> 16),
+                             (int)((e.v[3] * 10) >> 16), (int)((e.v[4] * 10) >> 16), (int)((e.v[5] * 10) >> 16)) ;
+        } else {
+            used += snprintf(out + used, sizeof(out) - used, "$S,%lu,%d,%d\n",
+                             (unsigned long)e.tick, (int)e.v[0], (int)e.v[1]) ;
+        }
+    }
+    dash_write(out, used) ;
+}
+
+// Core 1's main loop, between IMU interrupts
+static void dash_loop(void)
+{
+    uint32_t next_config_ms = 0 ;
+    while (1) {
+        if (!stdio_usb_connected()) {
+            dash_streaming = false ;   // the page closed the port; don't stream to the next one unasked
+        } else {
+            dash_read_commands() ;
+            if (dash_streaming) {
+                dash_print_queued() ;
+                uint32_t now = to_ms_since_boot(get_absolute_time()) ;
+                if ((int32_t)(now - next_config_ms) >= 0) {
+                    next_config_ms = now + 1000 ;
+                    char buf[96] ;
+                    dash_write(buf, dash_format_config(buf, sizeof(buf))) ;
+                }
+            }
+        }
+        // About one sample per pass at 500 Hz; the queue absorbs USB hiccups
+        busy_wait_us_32(1000) ;
+    }
 }
 // ################### END AI-GENERATED CODE ###################
 
@@ -419,8 +613,8 @@ void core1_entry() {
     pwm_set_mask_enabled((1u << slice_num));
 
     // ################## BEGIN AI-GENERATED CODE ##################
-    // Nothing else to do on this core; the ISR does all the work
-    while (1) tight_loop_contents() ;
+    // Between interrupts, serve the IMU dashboard (web/imu.html)
+    dash_loop() ;
     // ################### END AI-GENERATED CODE ###################
 }
 
@@ -447,14 +641,8 @@ int main() {
     gpio_pull_up(SERVE_BUTTON_PIN) ;
 
     queue_init(&swing_queue, sizeof(tennis_pkt_t), 8) ;
-    // ################### END AI-GENERATED CODE ###################
-
-    // Connect to WiFi first (retries until the console's access point is up).
-    // The I2C/IMU setup now runs on core 1 (core1_entry).
-    connectWifi(country, WIFI_SSID, WIFI_PASSWORD, auth) ;
-
-    // ################## BEGIN AI-GENERATED CODE ##################
-    remote_udp_init() ;
+    // 128 entries = 256 ms of samples at 500 Hz, to ride out USB hiccups
+    queue_init(&dash_queue, sizeof(dash_entry_t), 128) ;
     // ################### END AI-GENERATED CODE ###################
 
     ////////////////////////////////////////////////////////////////////////
@@ -463,8 +651,23 @@ int main() {
     // Bruce Land: with protothreads, give core 0 a moment before starting core 1
     sleep_ms(10) ;
     // start core 1
+    // ################## BEGIN AI-GENERATED CODE ##################
+    // Core 1 (IMU and dashboard) starts before WiFi, so the dashboard works on
+    // a remote plugged into the laptop with no console running
+    // ################### END AI-GENERATED CODE ###################
     multicore_reset_core1();
     multicore_launch_core1(core1_entry);
+
+    // Connect to WiFi (retries until the console's access point is up)
+    connectWifi(country, WIFI_SSID, WIFI_PASSWORD, auth) ;
+
+    // ################## BEGIN AI-GENERATED CODE ##################
+    remote_udp_init() ;
+
+    // Swings detected while WiFi was still joining are stale by now
+    tennis_pkt_t stale ;
+    while (queue_try_remove(&swing_queue, &stale)) ;
+    // ################### END AI-GENERATED CODE ###################
 
     // start core 0
     // ################## BEGIN AI-GENERATED CODE ##################
