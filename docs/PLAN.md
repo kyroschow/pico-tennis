@@ -427,18 +427,23 @@ web/
   src/input.ts                queue of remote events (swing, button) + per-remote connection status
   src/game/constants.ts       court, physics, hit-window, and camera constants (from the old console.c)
   src/game/sim.ts             fixed-step game simulation: ball physics, hit window, serve, points
+  src/game/physics.ts         one step of ball flight (gravity, net, bounce), shared with the prediction
+  src/game/movement.ts        shot shape, path prediction, contact planning, player movement
   src/game/score.ts           tennis scoring (15/30/40, deuce, games), servers
   src/scene/index.ts          renderer, camera, lights
   src/scene/court.ts          court surface, lines, surroundings
   src/scene/net.ts            posts, mesh, tape
   src/scene/ball.ts           ball, blob shadow, trail
-  src/scene/player.ts         primitive-built character + procedural swing / run animation
+  src/scene/player.ts         two-sphere player (body + head) holding the racket
+  src/scene/racket.ts         racket: handle rectangle + oval head; plays the stroke or follows the IMU
+  src/pose.ts                 racket pose: spoke from the body, auto stroke; later remote mount, yaw drift fix
   src/scene/crowd.ts          InstancedMesh billboards with a sprite-sheet texture
   src/scene/effects.ts        hit flash, bounce dust, "POINT" banner
   src/audio.ts                Web Audio sound effects (port of the old sound.c table)
   src/hud.ts                  score, remote status, RTT, fps, error banners
   test/protocol.test.ts       the test vectors above, round trips
   test/sim.test.ts            serve lands in the box, net and double-bounce points, hit-window timing
+  test/movement.test.ts       shot shape, net clearance, contact planning, players in a rally
   vite.config.ts              base: '/pico-tennis/'
   .github/workflows/deploy.yml  npm ci, vitest, vite build, deploy to Pages
 ```
@@ -489,6 +494,576 @@ Ported from the `Hunter-Adams-RP2040-Demos` repo's `git show a593de2:Labs/Final_
   remote, or none, still gives a playable rally.
 - Then add what the C code left as TODOs: tennis scoring, service boxes, and
   alternating servers.
+
+### Player movement
+
+**Implemented 2026-11-14** in `src/game/movement.ts` (pure functions, no DOM),
+`src/game/physics.ts` (one step of ball flight, shared by the sim and the
+prediction), `src/game/sim.ts`, and `src/scene/index.ts` (camera). Tests are in
+`test/movement.test.ts`. Where the code departs from the first version of this
+plan, it says so below.
+
+**Before.** Players only moved sideways. Each stood half a meter behind their own
+baseline, and every step both moved toward the ball's *current* x at 6 m/s. The
+hitter chased their own shot, the receiver drifted with the ball instead of
+reading where it would arrive, and nobody reacted, accelerated, or settled.
+
+As in Wii Tennis, the game moves the players and the remote only controls the
+swing. The player always reaches the ball, and timing is the skill.
+
+#### Stage 1: natural movement
+
+1. **The receiver runs to the planned contact point.** When a shot is hit
+   (`hitBall()`), the sim predicts its path and plans where the receiver meets
+   it (stage 2), then adds `BODY_OFFSET_X` (1.2 m, a racket's reach) sideways, so the ball arrives
+   at the racket side of the body, not the chest. The receiver plays a forehand
+   unless the ball is clearly on their backhand side. The plan is fixed for the
+   whole shot, so the target doesn't jitter.
+   - **The prediction runs the simulation's own integrator ahead** on a copy of
+     the ball (`predictPath()`, using `stepBall()` from `physics.ts`), not
+     closed-form ballistics. The sim steps in fixed `DT` (semi-implicit Euler,
+     the bounce applied at the step where z < `BALL_R`), so closed form would
+     drift by centimeters to tens of centimeters. The copy matches exactly: the
+     tests check that the ball is at the planned point to 9 decimal places when
+     the auto-player hits it.
+2. **Reaction delay.** The receiver holds still for `REACTION_MS` after the
+   opponent's hit, then moves.
+3. **The hitter recovers at a jog.** After hitting, the hitter heads for the
+   center line (x = 0) at the depth they hit from, so a player who came in for
+   a short ball stays in. They move at `RECOVER_SPEED` (3 m/s) and
+   `RECOVER_ACCEL` (8 m/s²), not at full speed, and they never follow the ball.
+   *Changed* (2026-11-14): this first went back to the baseline at full speed,
+   shaded toward the side they aimed at, which looked like a sprint after every
+   shot.
+   - When the opponent hits, the recovering player becomes the receiver: full
+     speed again. They may still be jogging, so the plan starts from where
+     they'll come to rest (`restPoint()`). They brake at full deceleration
+     during the reaction delay, which takes at most 0.12 s.
+   - Keeping depth has a cost: a player still deep in the court when a fast
+     reply comes occasionally can't reach it, even sprinting. In the test
+     rallies that's under 2% of returns, and the player arrives within 0.5 m.
+4. **Acceleration and a split step.** `moveToward()` limits speed to
+   `PLAYER_SPEED` and to √(2 · `PLAYER_ACCEL` · distance), so players brake into
+   the target, and limits each step's velocity change to `PLAYER_ACCEL` · `DT`.
+   The recovering player stops `SPLIT_STEP_MS` before the opponent's planned
+   contact, and stays still until the opponent's shot plus `REACTION_MS`.
+5. **Between points.** In `ServeWait` the server walks to their serving spot
+   (`SERVE_X` right of the center mark, `SERVE_DEPTH_M` behind the baseline) and
+   the receiver to the return position (`RETURN_DEPTH_M` behind, across from the
+   box). Serves aim `SERVE_TARGET_X` across, into the diagonal box. The
+   auto-server waits until they're at the spot. After a point, both players pull
+   up where they are. The deuce and ad sides come with tennis scoring.
+
+**Speed changed from the first plan:** 8 m/s top speed, 25 m/s², and a 150 ms
+reaction, instead of 6 m/s, 15 m/s², and 200 ms. With the slower values, a
+receiver on the baseline can't reach a hard, wide shot in time.
+
+#### Stage 2: moving up and down the court
+
+Players work from the baseline inward. How far in they come depends on the
+incoming shot's force and angle: a hard, deep ball is met at the baseline, a
+softer or shorter one brings them into the court, and they move forward and
+across to cut off a wide angle.
+
+**Shot shape (`shotLanding()`).** The swing's force, the 0–1 `speed` from
+`|peakDps|`, sets the depth: the landing point goes from `DEPTH_SOFT_M` (7 m)
+inside the opponent's baseline for a slow swing to `DEPTH_HARD_M` (1.5 m) for a
+fast one. The flight time keeps its mapping (1.4 → 0.8 s), so a hard shot is
+deeper and faster, about 100 km/h. The aim x still comes from early or late
+timing and forehand or backhand, and a wider aim lands up to `ANGLE_SHORTEN_M`
+(2 m) shorter. Landing points are always inside the singles court. The
+auto-player picks a random force and aim and goes through the same function.
+
+**Net clearance (`netClearingFlightTime()`).** Shots are hit from wherever the
+player stands. Let f = (NET_Y − y₀) / (ty − y₀) be the fraction of the flight at
+which the ball crosses the net plane. With the launch `hitBall()` uses, the
+height there is
+
+z_net = z₀ + (BALL_R − z₀) · f + ½ · G · T² · (f − f²)
+
+so the shortest flight time that clears the net by `NET_CLEAR_M` (0.3 m) is
+
+T_min = √( 2 · (NET_H_CENTER + NET_CLEAR_M − z₀ − (BALL_R − z₀) · f) / (G · (f − f²)) )
+
+The shot uses max(T, T_min). A hard swing from close to the net becomes a
+slightly loopier ball instead of a net error.
+
+**Contact planning (`planContact()`).** From the predicted path, the candidates
+are the points after the first bounce, at least `MIN_CONTACT_H` (0.25 m) high,
+inside the player's zone: no more than `MAX_BACK_M` (0.5 m) behind the baseline
+and no closer than `MIN_NET_DIST_M` (3 m) to the net (`groundZoneY()`).
+Closer in, the ball is volleyed (stage 3).
+
+- **Ideal: on the rise,** where the ball first climbs back to `CONTACT_H`
+  (0.8 m) after the bounce, or the top of the bounce if it's lower.
+  - *Changed twice from the first plan.* The plan said where the ball comes back
+    down to waist height. Then, briefly, the top of the bounce.
+  - The sim has no air drag, so a ball keeps traveling: by the top of the
+    bounce it's 6–10 m past the landing point, and both choices put players
+    2–4 m behind the baseline.
+  - Taking it on the rise keeps players between the baseline and the net:
+    - a hard shot is met at the baseline (up to `MAX_BACK_M` behind it, low, on
+      the rise),
+    - a medium one about 1–4 m inside the court,
+    - and a soft or wide one 5–8 m inside.
+- **Reachable:** after `REACTION_MS`, with the speed and acceleration limits and
+  `REACH_MARGIN_S` to spare. If the ideal isn't reachable, the planner takes the
+  reachable candidate closest to it in time, which for a wide ball is an earlier
+  point, so the receiver cuts it off.
+- **Sprint.** *Added.* If no candidate is reachable, for example a receiver
+  stranded on the far side or a full-pace angle from the corner, the player
+  sprints: speed and acceleration go up by the smallest multiple, up to 2×,
+  that makes one reachable, for that shot only. Across the test grid (every
+  force, aim, hitting position, and receiver x from −3 to 3 m) that's 88 of 1500
+  shots. In auto rallies it is rare.
+
+**The hit window follows the contact point.** `ballPastLine(p)` measures from
+the receiver's planned contact y instead of the baseline. Early or late timing,
+the auto-player's return (`past >= 0`), and "let it go by" (`past > HIT_ZONE_M`)
+work around the contact point unchanged. Measuring from the planned point, not
+the player's live position, keeps the window still while the player arrives. A
+swing only counts after the first bounce.
+
+**Camera (`scene/index.ts`).** The fixed camera's bottom edge meets the ground at
+y ≈ −2.1 m, so a near player more than about 1.5 m behind the baseline would
+leave the bottom of the view.
+- **It follows the near player back:** camera y = min(`CAM_Y`, player y −
+  `CAM_FOLLOW_M`), with `CAM_FOLLOW_M` = 4.8 m, once they're more than about
+  1.2 m behind the baseline. With `MAX_BACK_M` at 0.5 m that never happens; it
+  is kept in case the zone grows.
+- **It tilts up slightly when the far player backs up:** at the old 35° tilt,
+  the far player's head is already at the top edge at their baseline. The tilt
+  is lowered just enough to keep 2.1 m above their feet in view.
+- Both are smoothed with a `CAM_FOLLOW_TAU_S` (0.35 s) time constant, from the
+  frame time `main.ts` passes in.
+
+**Renderer.** `Snapshot` has `playerY`. `scene/index.ts` interpolates it, and
+`actors.ts` places players at (x, y). `STAND_OFFSET_Y` and `FLIGHT_AUTO_S` are
+gone. The run lean and later the run animation can use the 2D velocity
+(`sim.players[p].vx`, `vy`).
+
+**Tests (`test/movement.test.ts`).**
+- Shot shape:
+  - A faster swing lands deeper; a wider aim lands shorter.
+  - Every landing point is in the singles court.
+  - The ball clears the net and lands where aimed from anywhere in the zone, at
+    any force and aim.
+- Contact planning:
+  - A hard ball is met at the baseline, a medium one inside the court, a soft
+    one well inside.
+  - No player is planned more than `MAX_BACK_M` behind the baseline.
+  - Every plan in the test grid is after the bounce, inside the zone, and
+    reachable.
+  - Under 10% of plans need a sprint.
+- Moving: arrival within the planned time, with and without a sprint.
+- Rallies:
+  - The ball is exactly at the planned point at contact.
+  - The hitter jogs toward the center line at the depth they hit from, and
+    never above `RECOVER_SPEED`.
+  - Reachable plans are met within 0.1 m; unreachable ones are under 2% and
+    within 0.5 m.
+  - Nobody speeds up during the reaction delay.
+  - Players stay in their zones.
+  - Auto rallies run 30 s without an error.
+- Hit window: measured from the contact point.
+
+Not tested: a swing before the bounce being ignored for a groundstroke plan.
+The rule is in `onSwing()`, but no groundstroke's hit window opens before its
+bounce, because contact is always well past the bounce. A swing before the
+bounce *is* tested for volley plans (stage 3).
+
+**Constants** (`constants.ts`; to tune with real swings):
+
+| Constant | Value | What it does |
+|---|---|---|
+| `PLAYER_SPEED` / `PLAYER_ACCEL` | 8 m/s / 25 m/s² | Top speed; speeding up and braking |
+| `REACTION_MS` | 150 | Receiver's delay after the opponent's hit |
+| `SPLIT_STEP_MS` | 120 | Recovering player stops this long before the opponent's contact |
+| `REACH_MARGIN_S` | 0.05 s | Planned arrival this much before the ball |
+| `BODY_OFFSET_X` | 1.2 m | Ball is met this far to the side: the drawn racket's reach |
+| `RECOVER_SPEED` / `RECOVER_ACCEL` | 3 m/s / 8 m/s² | The hitter's jog toward the center line after a hit |
+| `SERVE_X` / `SERVE_DEPTH_M` / `SERVE_TARGET_X` | 0.6 / 0.3 / 1.5 m | Serving spot and aim |
+| `RETURN_DEPTH_M` | 0.3 m | Receiver's position for a serve, behind the baseline |
+| `DEPTH_SOFT_M` / `DEPTH_HARD_M` | 7 / 1.5 m | Landing distance inside the opponent's baseline, slow to fast swing |
+| `ANGLE_SHORTEN_M` | 2 m | Extra shortening at the widest aim |
+| `NET_CLEAR_M` | 0.3 m | Minimum clearance over the net |
+| `CONTACT_H` / `MIN_CONTACT_H` | 0.8 / 0.25 m | Ideal contact height on the rise; lowest contact height |
+| `MAX_BACK_M` / `MIN_NET_DIST_M` | 0.5 / 3 m | The player's zone: from just behind the baseline to 3 m from the net |
+| `MAX_BOOST` (movement.ts) | 2 | Most a sprint multiplies speed and acceleration |
+| `CAM_FOLLOW_M` / `CAM_FOLLOW_TAU_S` | 4.8 m / 0.35 s | Camera distance behind the near player; smoothing |
+
+#### Stage 3: volleys
+
+**Implemented 2026-11-14:**
+- `planVolley()`, `planGroundstroke()`, `planContact()`, `sideOffset()`, and
+  `zoneY()` / `groundZoneY()` in `movement.ts`;
+- `receiverStep()` and the volley rules in `sim.ts`;
+- `VOLLEY_STROKE` in `pose.ts`;
+- the "volleys" tests in `test/movement.test.ts` and `test/pose.test.ts`.
+
+The changes from the plan below are marked *Changed*.
+
+In 8 seeded 60-second auto rallies, about 40% of returns are volleys (166 of
+409), and in about a quarter of hits both players are inside their service
+lines. That comes from the auto-player's random shot strength: a third of its
+shots are soft and short, which brings the receiver in, and recovery keeps
+their depth. Tune with `NET_PLAYER_M` and real swings.
+
+A volley meets the ball **before it bounces**. Before this stage every contact
+was after the bounce:
+- `planContact()` only considers points with `bounces === 1`,
+- `onSwing()` ignores swings before the bounce,
+- the auto-player returns at `past >= 0` only once `bounces === 1`,
+- and the zone stops `MIN_NET_DIST_M` (3 m) short of the net.
+
+Since recovery keeps the depth a player hit from, someone who came in for a
+short ball is still inside the court when the reply comes. Today they wait for
+it to bounce. Usually they should cut it off in the air.
+
+**Can the ball be intercepted earlier? The logic.** `predictPath()` already
+gives the ball's exact position at every step, before and after the bounce. A
+point on it can be intercepted if all of these hold:
+
+1. **It's on the receiver's side of the net, inside their volley zone:** from
+   the baseline in to `VOLLEY_NET_DIST_M` (about 1.2 m) from the net, so the
+   player doesn't touch the net or reach over it.
+2. **It's at a hittable height:** between `MIN_VOLLEY_H` (about 0.4 m, a low
+   volley) and `MAX_VOLLEY_H` (about 2.0 m, roughly what the drawn racket
+   reaches above the head). Higher is an overhead, which is out of scope; those
+   points are skipped.
+3. **The player can get there in time.** This is the same test as for
+   groundstrokes: `REACTION_MS` + `reachTimeS(distance from their rest point to
+   the stand point)` + `REACH_MARGIN_S` ≤ the point's time `t`. A volley is
+   often *easier* to reach than the groundstroke. The ball is met sooner, but
+   much closer to a player who is already forward.
+4. **The rules allow it:** the point is before the first bounce, and the
+   incoming shot isn't a serve (a serve must bounce before it's returned).
+
+Every point that passes all four is a volley candidate. Among them, take the
+**one the player reaches with the least running**, breaking ties toward the
+earlier point. That's where the ball's path passes closest to them, the
+natural place to cut it off. Call it V. The groundstroke plan from stage 2 is G.
+
+**Volley or groundstroke.** Volley (use V) if V exists and needs no sprint, and
+either:
+
+- **the player is at the net:** their rest point is closer to the net than
+  `NET_PLAYER_M` (the service line, 6.4 m). *Changed* from the service line
+  plus 1 m, which with the original `VOLLEY_PACE` made 85% of returns
+  volleys. Or
+- **G is worse:** there's no G, G isn't reachable, G needs a sprint, or G is
+  only at the fallback height below `MIN_CONTACT_H`.
+
+Otherwise, play G.
+
+So a baseliner doesn't charge in to volley a deep ball: its volley points are
+5–10 m away and rule (a) fails. Someone who came in for a short ball, and is
+still standing inside the service line, volleys the reply. The choice is made
+once, when the shot is hit, like the rest of the plan, so the target doesn't
+flip.
+
+**Changes, by place:**
+
+- `movement.ts`:
+  - `planContact()` builds both candidate sets and applies the rule above. The
+    plan gains `volley: boolean`.
+  - `zoneY()` gains a volley version that reaches to `VOLLEY_NET_DIST_M` from
+    the net, used for volley candidates and for moving to them.
+  - The groundstroke zone keeps `MIN_NET_DIST_M`.
+- `sim.ts`:
+  - Pass "this is a serve" into the plan from `serve()`.
+  - `onSwing()` accepts a swing before the bounce when the receiver's plan is
+    a volley. It keeps the bounce rule for groundstrokes.
+  - The auto-player's return fires at `past >= 0` before the bounce for a
+    volley.
+  - **Missing a volley isn't the end of the point.** The ball still bounces
+    in. Only a player with a remote can miss; the auto-player always volleys
+    at the planned point.
+    - **The chase starts as soon as the ball passes the volley point** with no
+      swing (`past >= 0`), not when the window closes, which would waste the
+      only time a chase could work. The game plans a groundstroke once, from
+      the player's rest point:
+      - **no reaction delay:** they're already watching the ball;
+      - **no sprint:** a missed volley isn't rescued by superhuman speed.
+
+      If it's reachable, the player starts running to it at once.
+    - **A late volley still counts** until the window closes
+      (`past > VOLLEY_HIT_ZONE_M`), so the chase doesn't make volleys harder
+      to time.
+    - **When the window closes,** the reachable chase becomes the plan and
+      the point goes on as a groundstroke. If it isn't reachable, there's no
+      plan, and the ball goes past: the point is lost when it's
+      `HIT_ZONE_M` past the baseline, or at the double bounce.
+    - **In practice a missed volley is almost never chaseable.** When the
+      ball passes the volley point it's heading for the baseline at about
+      15–25 m/s, against the player's 8 m/s. In 39 missed-volley setups with
+      today's shot speeds, none was. It matters once slower, higher balls
+      (lobs) exist. A test slows the ball to a lob to cover the chase.
+  - A volley is a hit before the bounce, so the "first bounce in the
+    receiver's half" check doesn't apply to it. A ball volleyed on its way out
+    is in play, as in real tennis.
+- **Hit window:**
+  - Pre-bounce balls are fast (about 15–30 m/s), so ±`HIT_ZONE_M` (1.5 m) is
+    only ±50–100 ms of timing.
+  - Use `VOLLEY_HIT_ZONE_M` (about 2.5 m) for volley plans, so a remote
+    player's timing is about as forgiving as on a groundstroke.
+  - Measure early/late the same way, from the planned contact y.
+- **Shot shape.** A volley from close to the net already clears it
+  (`netClearingFlightTime()`). Volleys are short, blocked strokes, so
+  `VOLLEY_PACE` (0.7) scales the swing's pace (its flight time) but not its
+  depth. *Changed:* scaling the depth as well made every volley land short.
+  That drew the opponent in, and soon both players were at the net volleying.
+- **Recovery after a volley:** to the center line at `VOLLEY_READY_M` (about
+  3 m) from the net, the classic net position, not the depth they hit from. A
+  player who wins a volley stays at the net for the next one.
+- **The stroke (`pose.ts`):** a volley is a punch, not a swing. `swingAngles()`
+  takes the plan's `volley` flag and uses shorter keyframes:
+  - a small take-back (contact + 20°) from 0.3 s before,
+  - a short forward motion from 0.1 s before,
+  - and a short follow-through (contact − 30°) 0.12 s after,
+  - then back to ready.
+
+  The racket meets the ball face-on, as for groundstrokes.
+- **High and low balls** *(added)*. The player stands `sideOffset(z)` to the
+  side of the ball instead of a fixed `BODY_OFFSET_X`: the racket's reach,
+  less for a ball well above or below the body center, and at least
+  `MIN_SIDE_OFFSET_M` (0.4 m). Otherwise a 2 m volley would be about 0.5 m
+  beyond the drawn racket. This applies to groundstrokes too.
+  `BODY_CENTER_H` moved to `constants.ts` for it.
+- **Snapshot:** `contact[p]` stays as is. Add `volley: [boolean, boolean]` for
+  the stroke.
+
+**Tests:**
+
+- A player standing inside the service line volleys a mid-pace reply. A player
+  on the baseline lets the same ball bounce.
+- A serve is never volleyed.
+- Every volley point is before the bounce, inside the volley zone, at a
+  hittable height, and reachable.
+- In auto rallies with volleys, the ball is exactly at the planned point at
+  contact. Players never come closer than `VOLLEY_NET_DIST_M` to the net or
+  cross it.
+- A swing before the bounce returns the ball for a volley plan.
+  - Still missing: the same swing being ignored for a groundstroke plan, for
+    the reason given under stage 2's tests.
+- A missed volley:
+  - with a ball slowed to a lob, the player switches to a reachable chase,
+    which is already their target;
+  - with today's fast balls, the point is lost.
+- The volley stroke: smaller and quicker than a groundstroke. Strings meeting
+  the ball face-on is covered by the rally test, which includes volleys.
+
+**Constants** (starting values to tune):
+
+| Constant | Start | What it does |
+|---|---|---|
+| `VOLLEY_NET_DIST_M` | 1.2 m | Closest a volleyer gets to the net |
+| `MIN_VOLLEY_H` / `MAX_VOLLEY_H` | 0.4 / 2.0 m | Hittable heights before the bounce (higher would be an overhead) |
+| `NET_PLAYER_M` | 6.4 m (`SERVICE_D`) | Closer to the net than this, a player volleys when they can |
+| `VOLLEY_HIT_ZONE_M` | 2.5 m | Hit window for a volley (the ball is faster before the bounce) |
+| `VOLLEY_PACE` | 0.7 | A volley's pace (not depth), as a fraction of the swing's |
+| `MIN_SIDE_OFFSET_M` | 0.4 m | A high or low ball is still met at least this far to the side |
+| `VOLLEY_READY_M` | 3 m | Recovery position after a volley, from the net |
+
+
+### Player model and racket (planned)
+
+**Status (2026-11-14):** the two-sphere players and the auto stroke (mode 1)
+are implemented: `src/pose.ts`, `src/scene/player.ts`, `src/scene/racket.ts`,
+and `test/pose.test.ts`. Following the IMU (mode 2, below) is not built yet, so
+every racket plays the auto stroke, including a connected remote's.
+
+Replace the placeholder boxes with a simple two-sphere player holding a visible
+racket. With no remote, the racket plays a stroke that meets the ball. With a
+remote connected, it follows the remote's real orientation, so a real swing
+shows on screen as it happens.
+
+#### The player: two spheres
+
+- **Body and head** are two spheres in the player's color (`MeshLambertMaterial`,
+  so the court's lights shade them): a body sphere of radius `BODY_R` (0.45 m)
+  centered `BODY_CENTER_H` (0.75 m) up, and a head of radius 0.22 m centered
+  1.5 m up.
+  - *Changed:* the first version drew camera-facing flat circles. Spheres
+    were wanted.
+- The blob shadow stays.
+- `scene/player.ts` replaces `PlayerActor` in `actors.ts`. The body and head
+  don't rotate; only the racket does.
+
+#### The racket: a rectangle and an oval
+
+- **Shapes.** A handle (a thin box, 0.30 × 0.035 × 0.02 m) and a head (a flat
+  oval, 0.34 × 0.27 m, from a scaled `CircleGeometry`) with a rim (a scaled
+  `RingGeometry`). The string bed is slightly transparent so the ball shows
+  through.
+  - Drawn larger than life (`RACKET_DRAW_SCALE` = 1.6), like the ball, so it
+    reads at the far baseline.
+  - The racket is a real 3D object, because it has to turn with the remote.
+- **A spoke out from the body.** The racket's long axis runs out from the body
+  sphere's center: the handle points into the body, and the grip sits just
+  outside the sphere (`GRIP_FROM_CENTER_M`, 0.5 m from center).
+  - *Changed:* the first version held the grip beside the body and aimed the
+    racket's tip at the ball. That read as an underhand poke, with the ball
+    meeting the racket edge-on.
+- **Reach.** From the body center to the middle of the strings is
+  `RACKET_REACH_M` (about 1.25 m drawn). The sim places the ball that far to the
+  side at contact (`BODY_OFFSET_X` = 1.2 m, up from 0.6), so the drawn strings
+  are at the ball. A test keeps the two within 0.1 m.
+- **Racket side.** The player's right for a forehand and their left for a
+  backhand, from the receiver's `ContactPlan.forehand` (`Snapshot.forehand`).
+  It slides between sides with a 100 ms time constant instead of jumping.
+
+#### Racket orientation: two modes, per player
+
+The mode comes from `inputs.source(p)`: `auto` → the stroke, `remote` →
+follow the IMU. If a remote's poses stop arriving for `POSE_TIMEOUT_MS`
+(about 250 ms), that player falls back to the stroke until they resume.
+
+**1. Auto: a stroke that meets the ball** (`swingAngles()`, `racketPose()`).
+- **Timing.** The stroke runs on a clock relative to the planned contact,
+  `Snapshot.swingTau`: seconds from the receiver's planned contact (negative
+  before it), or since the player's last hit, which covers the follow-through
+  and serves.
+- **Angles.** Azimuth is measured from the player's facing toward their
+  racket side, so 90° is straight out to the side and more is behind them.
+  Elevation is measured from level at the body center.
+- **Keyframes,** eased with smoothstep:
+  - `READY` (az 50°, el 15°) until `PREP_S` (0.6 s) before contact.
+  - **Take-back:** to `TAKEBACK_EXTRA_AZ` (50°) further back than contact, and
+    15° higher, by `FORWARD_S` (0.15 s) before contact.
+  - **Forward swing:** to the contact angles at contact. These are the
+    direction of the planned contact point from the body center, with azimuth
+    kept within 60°–120° so the stroke always passes beside the body.
+  - **Follow-through:** to `FINISH` (az −20°, across the front, el 45°, high)
+    `FINISH_S` (0.25 s) after.
+  - Back to `READY` by `RECOVER_S` (0.65 s).
+- **String bed:** upright, facing the way the head travels in the forward
+  swing. At contact, out to the side, that is straight at the net, so the
+  incoming ball meets the face.
+  - It also faces the camera behind the near player, so the oval reads on
+    screen; the far player's faces the camera too.
+  - *Changed* from the earlier camera-facing face, which was a readability
+    workaround for the poke.
+- **A miss** runs the same stroke on the plan's clock, then goes back to
+  ready. Between points everyone is ready.
+- **Smoothing:** the stroke is continuous, so the racket only gets a light
+  20 ms slerp to soften jumps, e.g. at a new point.
+- **Tests:**
+  - At every auto return in seeded rallies, the middle of the strings is within
+    0.35 m of the ball and faces the net.
+  - The handle is on the spoke into the body.
+  - The keyframes hold.
+  - The stroke moves less than 5° per 5 ms.
+- This is all page-side and needs no firmware change, so it comes first.
+
+**2. Remote: follow the IMU.**
+
+*New data.* The page only gets the remote's pitch and roll twice a second, in
+heartbeats, and once per swing. That's far too slow to animate a swing. Add a
+pose packet:
+
+- **`PKT_POSE = 4`** in `tennis_net.h`. It's the same 16 bytes, with the four
+  int16 fields after `remote_ms` reinterpreted as a unit quaternion
+  (qw, qx, qy, qz) scaled by 16384.
+  - Give it its own named struct, or a union in `tennis_pkt_t`, and add
+    `_Static_assert`s for the offsets.
+  - Remotes send it at `POSE_HZ` (60 Hz) from `protothread_send` on core 0.
+- **Bump `WEB_PROTO_VERSION` to 2,** in `web_proto.h` and `protocol.ts` in the
+  same commit, as the protocol rule requires. Add a `POSE` test vector to
+  `protocol.test.ts`, and teach `serial_dump.py` to print poses (throttled).
+- **Bandwidth:** 60 Hz × 2 remotes = 120 UDP packets/s. Forwarded over USB as
+  `REMOTE_PKT` messages (about 27 bytes framed), that's about 3.2 KB/s, well
+  within the console's 16-entry ring and USB. The remotes already keep WiFi
+  power save off.
+
+*Orientation on the remote.*
+- Replace the pitch/roll complementary filter with a **6-axis Mahony filter**:
+  - integrate the gyro as a quaternion,
+  - correct toward gravity from the accelerometer, with a small proportional
+    gain and an integral term that also learns the gyro bias,
+  - at 1 kHz in the IMU ISR on core 1.
+- Heartbeat and swing pitch/roll come from the quaternion, so there's one
+  estimate.
+- **Cross-core hand-off:** the ISR publishes the latest quaternion through a
+  sequence-counter double buffer, because four int16 writes aren't atomic.
+  Core 0 copies it for each pose packet.
+- **ISR budget:** soft-float on the Cortex-M0+ makes the Mahony update roughly
+  40–80 µs (an estimate). Measure the ISR on GPIO 2, already a checklist item.
+  If it's too slow:
+  - run the filter in core 1's loop at 500 Hz, with the ISR queueing raw
+    samples, as the IMU dashboard does, or
+  - write it in fix15.
+
+*Turning the remote's pose into the racket's.*
+- **Mounting:** the board's axes in the handle differ from the racket's. A
+  fixed rotation `REMOTE_TO_RACKET` (a page constant) maps one to the other.
+  Find it with the IMU dashboard in the same session as `SWING_AXIS` /
+  `SWING_SIGN`. Later, the dashboard could also show the quaternion.
+- **Heading (yaw) drifts,** because there's no magnetometer. Handle it on the
+  page:
+  - When the remote is nearly still (|gyro| below about 20 °/s for 0.5 s),
+    slowly pull yaw toward the player's facing direction, with a time constant
+    of about 2 s.
+  - Pressing the serve button while in `ServeWait` also snaps yaw to
+    "facing the net".
+- **World pose:**
+
+  q_racket = Q_FACING(p) · q_yaw_fix · q_remote · REMOTE_TO_RACKET
+
+  Q_FACING(p) turns player 2's frame 180° about the vertical.
+- **Smoothing:** keep the last two poses with their arrival times and slerp
+  between them about one packet behind, so 60 Hz poses look smooth at
+  120 fps. That adds about 17 ms of delay; skip it if a swing feels late.
+- **Latency:** sampling up to 1 ms + waiting for the next 60 Hz send (8 ms on
+  average) + WiFi (a few ms) + USB (1–2 ms) puts the racket roughly 15–25 ms
+  behind the hand. That's fine for display.
+
+*What it doesn't change.* Hits are still decided by swing packets and the hit
+window. The sim doesn't change, so the drawn racket can visibly miss the ball
+while the swing still counts, or the reverse. Using the racket pose for aim or
+contact is a possible later step.
+
+#### Code layout
+
+```
+src/pose.ts            racket pose (pure, tested): spoke from the body, auto stroke keyed to contact,
+                       mount transform, yaw leak, slerp-by-time, pose staleness
+src/scene/player.ts    two-sphere player (body + head) holding the racket
+src/scene/racket.ts    handle box + oval head + rim; setTarget(q) with RACKET_TAU_S smoothing
+src/input.ts           PKT.POSE → latest two poses per player, with arrival times
+src/protocol.ts        POSE decoding (quaternion / 16384), PROTO_VERSION 2
+firmware/remote/       Mahony filter in the ISR, pose double buffer, PKT_POSE at POSE_HZ
+firmware/common/       tennis_net.h: PKT_POSE and its layout; web_proto.h: version 2
+```
+
+#### Tests
+
+- **Auto stroke** (done; see mode 1):
+  - The strings meet the ball, facing the net.
+  - The handle points into the body.
+  - The keyframes hold.
+  - The stroke moves smoothly.
+- **Pose:**
+  - A `POSE` test vector decodes to the expected quaternion.
+  - The decoded quaternion is normalized.
+  - An identity mount leaves the pose unchanged.
+  - The yaw leak converges to the facing direction while the remote is still,
+    and doesn't act during a swing.
+  - A pose older than `POSE_TIMEOUT_MS` falls back to auto.
+- **Firmware:**
+  - `_Static_assert`s on the pose layout.
+  - On the board: pitch and roll from the Mahony filter agree with the old
+    complementary filter when tilted slowly.
+  - The ISR time on GPIO 2 stays under budget.
+
+#### Order
+
+1. Two-sphere players and the auto stroke (page only). *Done.*
+2. `PKT_POSE`, protocol v2, and the decoding, plus `serial_dump.py`, with
+   the remote sending its current pitch and roll as a quaternion (no yaw) to
+   test the path end to end.
+3. The Mahony filter on the remote, measured on GPIO 2.
+4. The mount rotation (with the IMU dashboard), yaw handling, and smoothing.
 
 ### Sound (`src/audio.ts`)
 
@@ -542,13 +1117,11 @@ camera.rotation.x = -35 * Math.PI / 180;
 - **Shadows.** Use blob shadows: a dark, semi-transparent disc just above the court
   under the ball and under each player. They show the ball's height at a glance and
   cost almost nothing.
-- **Players.** Each is built from primitives, with no rigging: a sphere head, a capsule
-  body, two floating sphere hands, and a racket.
-    - The racket hand hangs from a pivot `Group`. A swing animates that pivot along an
-      arc over about 0.3 s, mirrored for forehand or backhand (the sign of `peakDps`),
-      and faster for a larger `|peakDps|`.
-    - Every swing event starts it, hit or miss.
-    - Players also bob while idle and lean in the direction they're moving.
+- **Players.** Two spheres (body and head) and a racket (a rectangle and an
+  oval) that plays a stroke to meet the ball, or follows the remote's IMU while
+  one is connected. See [Player model and racket](#player-model-and-racket-planned).
+  Players can also bob while idle and lean in the direction they're moving
+  (`sim.players[p].vx`, `vy`).
 - **Crowd.** An `InstancedMesh` of camera-facing quads sharing one sprite-sheet
   texture. It bounces on point events, in a single draw call.
 - **Effects.** A `Sprite` flash on a hit, `Points` dust on a bounce, a net shake, and
@@ -667,8 +1240,25 @@ The remotes and the network come first, as the proposal says.
    crowd, effects, and lighting.
 9. **Game features.** Tennis scoring, service boxes, alternating servers, and tuning
    the hit window with real swings.
+10. **Player movement** ([Player movement](#player-movement)). Done (2026-11-14);
+    tune its constants with real swings after step 9.
+11. **Player model and racket** ([Player model and racket](#player-model-and-racket-planned)).
+    The two-sphere players and the auto stroke are done (2026-11-14).
+    Following the IMU needs `PKT_POSE` (protocol v2) and a Mahony filter on the
+    remotes, so it comes after the bridge and remotes are tested (step 1).
+12. **Volleys** ([Stage 3: volleys](#stage-3-volleys)). Done (2026-11-14); tune the
+    volley hit window and `NET_PLAYER_M` with real swings after step 9.
 
 ## Open questions
+
+- Are both players right-handed? The racket side (forehand = right) and
+  `SWING_SIGN` assume so. A left-handed player needs a per-player handedness
+  setting that mirrors both.
+
+- Should a player ever fail to reach the ball? The movement plan always finds a
+  reachable contact point, as in Wii Tennis. Letting a very wide, hard shot be a
+  clean winner would reward aim, but it takes control away from the person
+  holding the remote.
 
 - Does Hunter accept a console that only bridges, with the game, graphics, and sound
   in the browser?

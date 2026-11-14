@@ -89,7 +89,7 @@ scene.renderer.setAnimationLoop(() => {
   }
 
   // Draw between the last two steps, so motion is smooth at any refresh rate
-  scene.update(prev, curr, acc / STEP_MS);
+  scene.update(prev, curr, acc / STEP_MS, frameMs / 1000);
   scene.render();
 
   hud.update({
