@@ -6,8 +6,8 @@
 // reach in time, and the hitter recovers toward home.
 
 import {
-  ANGLE_SHORTEN_M, BALL_R, BODY_CENTER_H, BODY_OFFSET_X, CONTACT_H, COURT_L, DEPTH_HARD_M, DEPTH_SOFT_M, DT, G,
-  HALF_W_DOUBLES, HALF_W_SINGLES, HIT_LINE_Y, MAX_BACK_M, MAX_VOLLEY_H, MIN_CONTACT_H, MIN_NET_DIST_M,
+  AIM_DEADBAND_DPS, ANGLE_SHORTEN_M, BALL_R, BODY_CENTER_H, BODY_OFFSET_X, CONTACT_H, COURT_L, DEPTH_HARD_M, DEPTH_SOFT_M, DT, G,
+  HALF_W_DOUBLES, HALF_W_SINGLES, HIT_ANGLE_DEG, HIT_LINE_Y, MAX_BACK_M, MAX_VOLLEY_H, MIN_CONTACT_H, MIN_NET_DIST_M,
   MIN_SIDE_OFFSET_M, MIN_VOLLEY_H, NET_CLEAR_M, NET_H_CENTER, NET_PLAYER_M, NET_Y, PLAYER_ACCEL, PLAYER_SPEED,
   REACH_MARGIN_S, RETURN_DEPTH_M, SERVE_DEPTH_M, SERVE_X, VOLLEY_NET_DIST_M, VOLLEY_READY_M,
 } from './constants';
@@ -79,6 +79,28 @@ export function shotLanding(p: number, speed: number, aimX: number): Point2 {
   );
   const opp = 1 - p;
   return { x, y: HIT_LINE_Y[opp] + facing(opp) * depth };
+}
+
+/**
+ * Which way a swing sends the ball, from gyro X at its peak acceleration
+ * (the remote's aim_dps): -1 to the player's left (gyro X positive), +1 to
+ * their right (negative), 0 straight inside the deadband.
+ */
+export function aimSide(aimDps: number): number {
+  return aimDps > AIM_DEADBAND_DPS ? -1 : aimDps < -AIM_DEADBAND_DPS ? 1 : 0;
+}
+
+/**
+ * Where a swing from player p, hitting the ball at `from`, aims across the
+ * court (Patrick's rule): straight down the court from the ball's x, or
+ * HIT_ANGLE_DEG to the player's left or right over the straight shot's
+ * length. shotLanding() then keeps it inside the singles court.
+ */
+export function swingAimX(p: number, from: Point2, speed: number, aimDps: number): number {
+  const length = Math.abs(shotLanding(p, speed, 0).y - from.y);
+  const lateral = Math.tan((HIT_ANGLE_DEG * Math.PI) / 180) * length;
+  // The player's right is +x for player 0 (facing +y), -x for player 1
+  return from.x + aimSide(aimDps) * facing(p) * lateral;
 }
 
 /**

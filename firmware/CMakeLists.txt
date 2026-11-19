@@ -1,11 +1,18 @@
 # firmware/ — the tennis project's Pico targets.
 #
-#   tennis_console      console: WiFi access point for the remotes, forwards
-#                       their packets over USB serial to the web page (web/)
-#   tennis_remote_p1/2  remotes: MPU6050 + serve button + haptic motor, UDP
+#   tennis_console      Pico 2 W: WiFi access point for the remotes, the game,
+#                       VGA drawing and DAC sound
+#   tennis_remote_p1/2  Pico W: MPU6050 + serve button + haptic motor, UDP
 #
-# All three are Pico W boards. Starts from Hunter Adams' and Bruce Land's RP2040
-# demos (WiFi/UDP, Sensors/MPU6050_IMU_Demo) and the pico-examples access_point
+# The two kinds of board need different PICO_BOARD settings, and the SDK
+# allows one per build directory. So the main build (build/, pico_w, what VS
+# Code configures) builds the remotes, and builds the console in a nested
+# pico2_w build (build/console-pico2w/) through ExternalProject. One
+# `cmake --build build` builds all three. The console's images are copied to
+# build/firmware/ next to the remotes'.
+#
+# Starts from Hunter Adams' and Bruce Land's demos (VGA_Graphics, WiFi/UDP,
+# Sensors/MPU6050_IMU_Demo, Lab 1 DDS) and the pico-examples access_point
 # demo (DHCP server).
 
 # ################## BEGIN AI-GENERATED CODE ##################
@@ -13,95 +20,151 @@
 # send to whatever gateway the console's DHCP server hands them.
 set(TENNIS_AP_IP 192.168.4.1)
 
-# Shared by every target: WiFi/packet definitions, lwipopts.h, protothreads,
-# and (console only) the web page protocol and COBS
+# Shared by every target: WiFi/packet definitions, lwipopts.h, protothreads
 set(TENNIS_COMMON ${CMAKE_CURRENT_LIST_DIR}/common)
+# The game, in plain C (also built on the laptop by test/run.sh)
+set(TENNIS_GAME ${CMAKE_CURRENT_LIST_DIR}/game)
 
 if (NOT PICO_CYW43_SUPPORTED)
-    message(FATAL_ERROR "pico-tennis needs a Pico W (PICO_BOARD=pico_w); got PICO_BOARD=${PICO_BOARD}")
+    message(FATAL_ERROR "pico-tennis needs WiFi boards (pico_w for the remotes, pico2_w for the console); "
+                        "got PICO_BOARD=${PICO_BOARD}")
 endif()
 
-# ======================== console ========================
-add_executable(tennis_console)
+if (PICO_PLATFORM MATCHES "rp2350")
+    # ======================== console (Pico 2 W) ========================
+    add_executable(tennis_console)
 
-# Optimize at -O3, as in the labs. target_compile_options() puts it after the
-# build type's -Og/-O2 on the command line, so it wins even in a Debug build.
-target_compile_options(tennis_console PRIVATE -O3)
+    # Optimize at -O3, as in the labs. target_compile_options() puts it after the
+    # build type's -Og/-O2 on the command line, so it wins even in a Debug build.
+    target_compile_options(tennis_console PRIVATE -O3)
 
-target_sources(tennis_console PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}/console/console.c
-        ${CMAKE_CURRENT_LIST_DIR}/console/usb_descriptors.c
-        ${CMAKE_CURRENT_LIST_DIR}/console/dhcpserver/dhcpserver.c
-        ${TENNIS_COMMON}/cobs.c
-        )
+    # must match with pio filename and executable name from above
+    pico_generate_pio_header(tennis_console ${CMAKE_CURRENT_LIST_DIR}/console/VGA/hsync.pio)
+    pico_generate_pio_header(tennis_console ${CMAKE_CURRENT_LIST_DIR}/console/VGA/vsync.pio)
+    pico_generate_pio_header(tennis_console ${CMAKE_CURRENT_LIST_DIR}/console/VGA/rgb.pio)
 
-# console/ first, for its tusb_config.h
-target_include_directories(tennis_console PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}/console
-        ${TENNIS_COMMON}
-        ${CMAKE_CURRENT_LIST_DIR}/console/dhcpserver
-        )
-
-# USB carries the COBS-framed messages to the page through TinyUSB directly
-# (console/tusb_config.h, console/usb_descriptors.c), so stdio stays on the
-# UART and never mixes text into the binary stream
-pico_enable_stdio_usb(tennis_console 0)
-pico_enable_stdio_uart(tennis_console 1)
-
-target_link_libraries(tennis_console PRIVATE
-        pico_cyw43_arch_lwip_threadsafe_background
-        pico_stdlib
-        pico_unique_id
-        pico_bootsel_via_double_reset
-        tinyusb_device
-        )
-
-pico_configure_ip4_address(tennis_console PRIVATE
-        CYW43_DEFAULT_IP_AP_ADDRESS ${TENNIS_AP_IP}
-        )
-
-pico_add_extra_outputs(tennis_console)
-
-# ======================== remotes ========================
-# Both remotes run the same code; only PLAYER_ID differs, so flash
-# tennis_remote_p1 to one board and tennis_remote_p2 to the other.
-function(tennis_remote TARGET PLAYER)
-    add_executable(${TARGET})
-    target_compile_options(${TARGET} PRIVATE -O3)
-
-    target_sources(${TARGET} PRIVATE
-            ${CMAKE_CURRENT_LIST_DIR}/remote/remote.c
-            ${CMAKE_CURRENT_LIST_DIR}/remote/mpu6050.c
+    target_sources(tennis_console PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR}/console/console.c
+            ${CMAKE_CURRENT_LIST_DIR}/console/render.c
+            ${CMAKE_CURRENT_LIST_DIR}/console/sound.c
+            ${CMAKE_CURRENT_LIST_DIR}/console/VGA/vga16_graphics_v3.c
+            ${CMAKE_CURRENT_LIST_DIR}/console/dhcpserver/dhcpserver.c
+            ${TENNIS_GAME}/physics.c
+            ${TENNIS_GAME}/movement.c
+            ${TENNIS_GAME}/sim.c
+            ${TENNIS_GAME}/pose.c
             )
 
-    target_include_directories(${TARGET} PRIVATE
+    target_include_directories(tennis_console PRIVATE
+            ${CMAKE_CURRENT_LIST_DIR}/console
+            ${CMAKE_CURRENT_LIST_DIR}/console/dhcpserver
             ${TENNIS_COMMON}
-            ${CMAKE_CURRENT_LIST_DIR}/remote
+            ${TENNIS_GAME}
             )
 
-    target_compile_definitions(${TARGET} PRIVATE PLAYER_ID=${PLAYER})
+    # printf goes to both the UART and USB. USB stdio also lets picotool
+    # reboot the console into BOOTSEL for flashing.
+    pico_enable_stdio_usb(tennis_console 1)
+    pico_enable_stdio_uart(tennis_console 1)
 
-    # printf goes to both the UART and USB, so plugging a remote into the laptop
-    # shows its WiFi/IMU status without a debug probe. USB stdio also lets
-    # picotool reboot it into BOOTSEL for flashing.
-    pico_enable_stdio_usb(${TARGET} 1)
-    pico_enable_stdio_uart(${TARGET} 1)
-
-    target_link_libraries(${TARGET} PRIVATE
+    target_link_libraries(tennis_console PRIVATE
             pico_cyw43_arch_lwip_threadsafe_background
             pico_stdlib
             pico_multicore
             pico_sync
             pico_bootsel_via_double_reset
-            hardware_i2c
-            hardware_pwm
+            hardware_pio
+            hardware_dma
+            hardware_spi
             hardware_irq
+            hardware_timer
             hardware_sync
             )
 
-    pico_add_extra_outputs(${TARGET})
-endfunction()
+    pico_configure_ip4_address(tennis_console PRIVATE
+            CYW43_DEFAULT_IP_AP_ADDRESS ${TENNIS_AP_IP}
+            )
 
-tennis_remote(tennis_remote_p1 1)
-tennis_remote(tennis_remote_p2 2)
+    pico_add_extra_outputs(tennis_console)
+else()
+    # ======================== remotes (Pico W) ========================
+    # Both remotes run the same code; only PLAYER_ID differs, so flash
+    # tennis_remote_p1 to one board and tennis_remote_p2 to the other.
+    function(tennis_remote TARGET PLAYER)
+        add_executable(${TARGET})
+        target_compile_options(${TARGET} PRIVATE -O3)
+
+        target_sources(${TARGET} PRIVATE
+                ${CMAKE_CURRENT_LIST_DIR}/remote/remote.c
+                ${CMAKE_CURRENT_LIST_DIR}/remote/mpu6050.c
+                )
+
+        target_include_directories(${TARGET} PRIVATE
+                ${TENNIS_COMMON}
+                ${CMAKE_CURRENT_LIST_DIR}/remote
+                )
+
+        target_compile_definitions(${TARGET} PRIVATE PLAYER_ID=${PLAYER})
+
+        # printf goes to both the UART and USB, so plugging a remote into the laptop
+        # shows its WiFi/IMU status without a debug probe. USB stdio also lets
+        # picotool reboot it into BOOTSEL for flashing.
+        pico_enable_stdio_usb(${TARGET} 1)
+        pico_enable_stdio_uart(${TARGET} 1)
+
+        target_link_libraries(${TARGET} PRIVATE
+                pico_cyw43_arch_lwip_threadsafe_background
+                pico_stdlib
+                pico_multicore
+                pico_sync
+                pico_bootsel_via_double_reset
+                hardware_i2c
+                hardware_pwm
+                hardware_irq
+                hardware_sync
+                )
+
+        pico_add_extra_outputs(${TARGET})
+    endfunction()
+
+    tennis_remote(tennis_remote_p1 1)
+    tennis_remote(tennis_remote_p2 2)
+
+    # ======================== console, nested pico2_w build ========================
+    include(ExternalProject)
+    set(TENNIS_CONSOLE_BUILD ${CMAKE_BINARY_DIR}/console-pico2w)
+    ExternalProject_Add(tennis_console_pico2w
+            SOURCE_DIR ${CMAKE_SOURCE_DIR}
+            BINARY_DIR ${TENNIS_CONSOLE_BUILD}
+            CMAKE_GENERATOR ${CMAKE_GENERATOR}
+            CMAKE_ARGS
+                -DPICO_BOARD=pico2_w
+                -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+                -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
+            BUILD_COMMAND ${CMAKE_COMMAND} --build ${TENNIS_CONSOLE_BUILD} --target tennis_console
+            INSTALL_COMMAND ""
+            # Let the nested build decide what's out of date
+            BUILD_ALWAYS ON
+            BUILD_BYPRODUCTS ${TENNIS_CONSOLE_BUILD}/firmware/tennis_console.elf
+            )
+
+    # `tennis_console` in this build: the nested build, then its images copied
+    # next to the remotes' (build/firmware/tennis_console.elf/.uf2)
+    add_custom_target(tennis_console ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    ${TENNIS_CONSOLE_BUILD}/firmware/tennis_console.elf
+                    ${TENNIS_CONSOLE_BUILD}/firmware/tennis_console.uf2
+                    ${TENNIS_CONSOLE_BUILD}/firmware/tennis_console.dis
+                    ${CMAKE_CURRENT_BINARY_DIR}
+            # One compile database with both builds' files, for the editor
+            # (.vscode/c_cpp_properties.json, .clangd): build/merged/
+            COMMAND ${CMAKE_COMMAND}
+                    -DIN1=${CMAKE_BINARY_DIR}/compile_commands.json
+                    -DIN2=${TENNIS_CONSOLE_BUILD}/compile_commands.json
+                    -DOUT=${CMAKE_BINARY_DIR}/merged/compile_commands.json
+                    -P ${CMAKE_CURRENT_LIST_DIR}/cmake/merge_compile_commands.cmake
+            DEPENDS tennis_console_pico2w
+            COMMENT "Console (Pico 2 W) images -> build/firmware/"
+            )
+endif()
 # ################### END AI-GENERATED CODE ###################

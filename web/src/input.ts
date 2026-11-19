@@ -8,7 +8,7 @@
 import { PKT, REMOTE_TIMEOUT_MS, type RemotePkt } from './protocol';
 
 export type InputEvent =
-  | { kind: 'swing'; player: number; peakDps: number }
+  | { kind: 'swing'; player: number; peakDps: number; aimDps: number }
   | { kind: 'button'; player: number };
 
 export type InputSource = 'remote' | 'auto';
@@ -27,12 +27,15 @@ export class Inputs {
     this.remoteHeardAt[p] = receivedAt;
 
     const last = this.lastSeq[p];
+    // Swings and presses arrive up to EVENT_SENDS times with the same seq
+    // (firmware/common/tennis_net.h): act on the first copy only
+    if (last !== null && pkt.seq === last) return;
     if (last !== null && ((pkt.seq - last) & 0xff) > 1) this.seqGaps[p]++;
     this.lastSeq[p] = pkt.seq;
 
     if (pkt.type === PKT.SWING) {
       this.lastSwingDps[p] = pkt.peakDps;
-      this.queue.push({ kind: 'swing', player: p, peakDps: pkt.peakDps });
+      this.queue.push({ kind: 'swing', player: p, peakDps: pkt.peakDps, aimDps: pkt.aimDps });
     } else if (pkt.type === PKT.BUTTON) {
       this.queue.push({ kind: 'button', player: p });
     }

@@ -1,13 +1,17 @@
 // Recent samples and swing marks, oldest first, in a fixed-size ring.
 
-export const CHANNELS = 6;   // ax ay az (g), gx gy gz (deg/s)
+export const CHANNELS = 7;   // ax ay az (g), gx gy gz (deg/s), then |a| (g)
+/** The total acceleration channel, computed from ax ay az: what the swing detector watches */
+export const ACCEL_MAG = 6;
+
+export interface Swing { tick: number; peakDps: number; durationMs: number; peakG: number; aimDps: number }
 
 export class Trace {
   readonly ticks: Float64Array;
   readonly values: Float32Array[];
   private start = 0;
   private count = 0;
-  swings: { tick: number; peakDps: number; durationMs: number }[] = [];
+  swings: Swing[] = [];
 
   constructor(readonly capacity: number) {
     this.ticks = new Float64Array(capacity);
@@ -36,7 +40,7 @@ export class Trace {
   }
 
   /**
-   * Append one sample. Returns false, and clears the trace first, when the tick
+   * Append one sample: ax ay az gx gy gz (|a| is added here). Returns false, and clears the trace first, when the tick
    * went backwards: the remote rebooted and its clock restarted.
    */
   push(tick: number, v: ArrayLike<number>): boolean {
@@ -52,15 +56,16 @@ export class Trace {
       this.start = (this.start + 1) % this.capacity;
     }
     this.ticks[s] = tick;
-    for (let c = 0; c < CHANNELS; c++) this.values[c][s] = v[c];
+    for (let c = 0; c < ACCEL_MAG; c++) this.values[c][s] = v[c];
+    this.values[ACCEL_MAG][s] = Math.hypot(v[0], v[1], v[2]);
     // Forget swing marks that have scrolled out of the buffer
     const first = this.firstTick!;
     if (this.swings.length && this.swings[0].tick < first) this.swings = this.swings.filter((m) => m.tick >= first);
     return continuous;
   }
 
-  addSwing(tick: number, peakDps: number, durationMs: number): void {
-    this.swings.push({ tick, peakDps, durationMs });
+  addSwing(swing: Swing): void {
+    this.swings.push(swing);
   }
 
   /** Index of the first sample with tick >= t (length if none) */
@@ -81,15 +86,15 @@ export class Trace {
 
   /** CSV of samples with t0 <= tick <= t1 (all of them by default) */
   toCsv(t0 = -Infinity, t1 = Infinity): string {
-    const rows = ['tick_ms,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps'];
+    const rows = ['tick_ms,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,a_mag_g'];
     for (let i = this.lowerBound(t0); i < this.count && this.tickAt(i) <= t1; i++) {
       const s = this.slot(i);
       rows.push([this.ticks[s], ...this.values.map((ch) => +ch[s].toFixed(3))].join(','));
     }
     const marks = this.swings.filter((m) => m.tick >= t0 && m.tick <= t1);
     if (marks.length) {
-      rows.push('', 'swing_peak_tick_ms,peak_dps,duration_ms');
-      for (const m of marks) rows.push(`${m.tick},${m.peakDps},${m.durationMs}`);
+      rows.push('', 'swing_peak_tick_ms,strength_dps,duration_ms,peak_g,gyro_x_dps');
+      for (const m of marks) rows.push(`${m.tick},${m.peakDps},${m.durationMs},${m.peakG},${m.aimDps}`);
     }
     return rows.join('\n') + '\n';
   }

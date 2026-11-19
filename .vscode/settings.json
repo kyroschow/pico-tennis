@@ -4,7 +4,8 @@
     // the CMake status bar, then F7 to build and the "Run Project" task to flash.
     "cmake.sourceDirectory": "${workspaceFolder}",
     "cmake.buildDirectory": "${workspaceFolder}/build",
-    // Every board in this project is a Pico W
+    // The remotes are Pico W; the console (Pico 2 W) builds nested inside build/
+    // (firmware/CMakeLists.txt), so this stays pico_w
     "cmake.configureSettings": {
         "PICO_BOARD": "pico_w"
     },

@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { LineSplitter, lpfTimeConstantMs, parseLine } from '../src/imu/lines';
-import { Trace } from '../src/imu/trace';
+import { ACCEL_MAG, Trace } from '../src/imu/trace';
 
 const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
 
@@ -15,10 +15,12 @@ describe('parseLine', () => {
   });
 
   it('reads swing marks and settings', () => {
-    expect(parseLine('$S,5000,-1520,140')).toEqual([{ kind: 'swing', tick: 5000, peakDps: -1520, durationMs: 140 }]);
-    expect(parseLine('$C,1,500,3,2000,16,2,1,300,150,0')).toEqual([{
+    expect(parseLine('$S,5000,1236,140,3120,-420')).toEqual([
+      { kind: 'swing', tick: 5000, peakDps: 1236, durationMs: 140, peakG: 3.12, aimDps: -420 },
+    ]);
+    expect(parseLine('$C,1,500,3,2000,16,2000,1300,4000,0')).toEqual([{
       kind: 'config', player: 1, rateHz: 500, lpfShift: 3, gyroFsDps: 2000, accelFsG: 16,
-      swingAxis: 2, swingSign: 1, swingStartDps: 300, swingEndDps: 150, dropped: 0,
+      startG: 2, endG: 1.3, fastG: 4, dropped: 0,
     }]);
   });
 
@@ -36,7 +38,7 @@ describe('parseLine', () => {
   });
 
   it('rejects malformed records', () => {
-    for (const bad of ['$I,1,2,3', '$I,1,2,3,4,5,6,x', '$Q,1', '$S,1,2,3,4']) {
+    for (const bad of ['$I,1,2,3', '$I,1,2,3,4,5,6,x', '$Q,1', '$S,1,2,3', '$S,1,2,3,4,5,6']) {
       expect(parseLine(bad)[0].kind).toBe('bad');
     }
   });
@@ -74,7 +76,7 @@ describe('Trace', () => {
   it('starts over when the remote reboots', () => {
     const t = new Trace(10);
     t.push(100, v(1));
-    t.addSwing(100, 900, 120);
+    t.addSwing({ tick: 100, peakDps: 900, durationMs: 120, peakG: 2.5, aimDps: 0 });
     expect(t.push(2, v(2))).toBe(false);
     expect(t.length).toBe(1);
     expect(t.swings).toEqual([]);
@@ -83,10 +85,16 @@ describe('Trace', () => {
   it('exports the visible range as CSV', () => {
     const t = new Trace(10);
     for (let i = 1; i <= 4; i++) t.push(i * 2, v(i / 4));
-    t.addSwing(6, 1500, 100);
+    t.addSwing({ tick: 6, peakDps: 1500, durationMs: 100, peakG: 4.2, aimDps: 350 });
     expect(t.toCsv(4, 6)).toBe(
-      'tick_ms,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps\n4,0.5,0,0,0,0,0\n6,0.75,0,0,0,0,0\n' +
-      '\nswing_peak_tick_ms,peak_dps,duration_ms\n6,1500,100\n',
+      'tick_ms,ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,a_mag_g\n4,0.5,0,0,0,0,0,0.5\n6,0.75,0,0,0,0,0,0.75\n' +
+      '\nswing_peak_tick_ms,strength_dps,duration_ms,peak_g,gyro_x_dps\n6,1500,100,4.2,350\n',
     );
+  });
+
+  it('adds the total acceleration |a|, the swing detector input', () => {
+    const t = new Trace(4);
+    t.push(2, [0.6, 0, 0.8, 100, 0, 0]);
+    expect(t.values[ACCEL_MAG][t.slot(0)]).toBeCloseTo(1, 6);
   });
 });

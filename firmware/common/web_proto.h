@@ -19,7 +19,8 @@
 AI-GENERATED CODE LABELLING
 
 This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
-2026-11-12, following PLAN.md.
+2026-11-12, following PLAN.md. Protocol v2 (2026-11-19): the remote packet
+grew to 20 bytes.
 */
 
 // ################## BEGIN AI-GENERATED CODE ##################
@@ -30,7 +31,7 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 #include <stddef.h>   // offsetof
 #include "tennis_net.h"
 
-#define WEB_PROTO_VERSION 1
+#define WEB_PROTO_VERSION 2
 
 // Envelope = 2 header bytes + payload + 2 CRC bytes, at most 254 bytes so a
 // COBS run never needs splitting (see cobs.c)
@@ -54,9 +55,9 @@ enum web_msg_type {
 // remote goes quiet (REMOTE_TIMEOUT_MS).
 typedef struct {
     uint32_t     console_ms;  //  0  console clock (ms since boot) when the packet arrived
-    tennis_pkt_t pkt;         //  4  16 bytes, layout in tennis_net.h
-} web_remote_pkt_t;           // 20 B
-_Static_assert(sizeof(web_remote_pkt_t) == 20, "web_remote_pkt_t layout");
+    tennis_pkt_t pkt;         //  4  20 bytes, layout in tennis_net.h
+} web_remote_pkt_t;           // 24 B
+_Static_assert(sizeof(web_remote_pkt_t) == 24, "web_remote_pkt_t layout");
 _Static_assert(offsetof(web_remote_pkt_t, pkt) == 4, "web_remote_pkt_t layout");
 
 typedef struct {

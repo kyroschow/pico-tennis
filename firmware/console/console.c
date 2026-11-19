@@ -1,46 +1,73 @@
 /**
- * ECE 5730 Final Project: tennis console (Pico W).
- * Based on the pico-examples access_point demo (Raspberry Pi), which Bruce
- * Land's access_point_server builds on, and the WiFi/UDP demo.
+ * ECE 5730 Final Project: tennis console (Pico 2 W).
+ * Based on Hunter Adams' VGA animation demo (vha3@cornell.edu), the
+ * pico-examples access_point demo (Raspberry Pi) that Bruce Land's
+ * access_point_server builds on, and the WiFi/UDP demo.
  *
- * The console is a bridge between the two remotes and the web page:
- *  - it runs the WiFi access point (and DHCP server) that both remotes join,
- *  - forwards every UDP packet from a remote to the page over USB serial,
- *  - and relays the page's haptic commands back to the remotes.
- * The page (Web Serial, in Chrome or Edge) runs the game, graphics and sound.
- * Messages to and from the page are defined in web_proto.h.
+ * Runs a WiFi access point that both remotes join and receives their swing,
+ * button and heartbeat packets over UDP. Runs the game (firmware/game/, a C
+ * port of the web app's simulation), draws it in perspective on VGA, plays
+ * sound effects through the DAC, and buzzes a remote's motor when its player
+ * hits the ball. A player whose remote is silent for REMOTE_TIMEOUT_MS is
+ * played by the auto-player.
  *
  * HARDWARE CONNECTIONS
- *  - USB ---> laptop running the web page
- *  - GPIO 0/1 --> UART0 TX/RX, 115200 baud, debug printout
+ *  - GPIO 16 ---> VGA Hsync
+ *  - GPIO 17 ---> VGA Vsync
+ *  - GPIO 18 ---> VGA Green lo-bit --> 470 ohm resistor --> VGA_Green
+ *  - GPIO 19 ---> VGA Green hi_bit --> 330 ohm resistor --> VGA_Green
+ *  - GPIO 20 ---> 330 ohm resistor ---> VGA-Blue
+ *  - GPIO 21 ---> 330 ohm resistor ---> VGA-Red
+ *  - GND ---> VGA-GND
+ *  - DAC (MCP4822) on SPI0: GPIO 5 CS, 6 SCK, 7 SDI; see sound.c
+ *  - GPIO 2  ---> sound ISR timing, GPIO 3 ---> frame timing (oscilloscope)
+ *  - GPIO 0/1 --> UART0 TX/RX, 115200 baud, debug printout (also on USB)
  *
  * RESOURCES USED
- *  - Core 0 only: CYW43 + lwIP (background IRQ), TinyUSB (USB IRQ, polled
- *    from a protothread), protothreads for the remote and page links
- *  - The CYW43 driver's PIO state machine, DMA channels and timer alarm
+ *  - PIO0 state machines 0, 1 and 2 (VGA). initVGA() must run before
+ *    cyw43_arch_init(), because the WiFi driver takes the first free PIO
+ *    state machine and the VGA driver claims SMs 0-2 by number.
+ *  - DMA channels: 4 for VGA (by claim), plus the WiFi driver's
+ *  - Timer alarm 0 and SPI0 (sound.c); the SDK's alarm pool uses alarm 3
+ *  - 2 x 153.6 kBytes of RAM (double-buffered VGA)
+ *  - Core 0: WiFi/lwIP (background IRQ), network threads, sound ISR
+ *  - Core 1: the game and the drawing, once per VGA frame
  */
 
 /*
 AI-GENERATED CODE LABELLING
 
 Regions between the BEGIN/END AI-GENERATED CODE banners were written by
-Claude Code (Anthropic, Claude Opus 5.5): first on 2026-10-31 while setting
-up the project skeleton, then rewritten on 2026-11-12 following PLAN.md,
-when the game, VGA drawing and DAC sound moved to the web page and the
-console became a WiFi-to-USB bridge.
+Claude Code (Anthropic, Claude Opus 5.5): first on 2026-10-31 for the
+original Pico 2 W console, then on 2026-11-19 when the console moved back
+from the web page to the Pico 2 W (the game in firmware/game/, drawing in
+render.c), and later that day the link diagnostics (the timestamped log).
 
-Code OUTSIDE the banners is the pico-examples access_point demo (access
+Code OUTSIDE the banners is Hunter Adams' VGA animation demo (frame sync,
+core 1 launch, includes) and the pico-examples access_point demo (access
 point and DHCP server setup), moved into this file. dhcpserver/ is copied
-unchanged from pico-examples (tag sdk-2.3.0).
+unchanged from pico-examples (tag sdk-2.3.0), and VGA/ is copied unchanged
+from VGA_Graphics/Animation_Demo.
 */
 
+// Include the VGA grahics library
+#include "VGA/vga16_graphics_v3.h"
 // Include standard libraries
 #include <stdio.h>
-#include <stdarg.h>
+#include <stdlib.h>
+#include <math.h>
 #include <string.h>
 // Include Pico libraries
 #include "pico/stdlib.h"
+#include "pico/multicore.h"
 #include "pico/cyw43_arch.h"
+#include "pico/util/queue.h"
+// Include hardware libraries
+#include "hardware/pio.h"
+#include "hardware/dma.h"
+#include "hardware/clocks.h"
+#include "hardware/watchdog.h"
+#include "hardware/structs/powman.h"
 // LWIP libraries
 #include "lwip/pbuf.h"
 #include "lwip/udp.h"
@@ -49,86 +76,80 @@ unchanged from pico-examples (tag sdk-2.3.0).
 #include "dhcpserver.h"
 // Include protothreads
 #include "pt_cornell_rp2040_v1_4.h"
+
 // ################## BEGIN AI-GENERATED CODE ##################
-#include "tusb.h"
 #include "tennis_net.h"
-#include "web_proto.h"
-#include "cobs.h"
+#include "sim.h"
+#include "render.h"
+#include "sound.h"
+
+#define FRAME_GPIO      3       // high while core 1 steps the game and draws a frame
+#define HAPTIC_HIT_MS   60      // buzz the hitter's remote this long on contact
+#define MAX_CATCHUP_STEPS 4     // after a stall, don't run more than this many game steps per frame
 
 static inline uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time()); }
 
-// ==================================================
-// === page link (USB serial, COBS-framed messages)
-// ==================================================
-static uint32_t page_tx_full = 0;  // sends refused because the USB buffer was full
-static uint32_t page_rx_bad = 0;   // received messages that failed COBS, CRC or version checks
+// Timestamped event line: [ms since boot] ...
+#define LOG(fmt, ...) printf("[%7lu] " fmt "\n", (unsigned long)now_ms(), ##__VA_ARGS__)
 
-// True while a page has the port open (the host asserts DTR)
-static bool page_link_up(void)
+// TENNIS_RESET_* bits as words
+static const char *reset_text(uint16_t r)
 {
-    return tud_cdc_connected();
-}
-
-// Frame and send one message: envelope, CRC, COBS, delimiter. Returns false,
-// and sends nothing, if no page is listening or the USB buffer can't take the
-// whole message right now.
-static bool page_send(uint8_t type, const void *payload, size_t len)
-{
-    static uint8_t env[WEB_MAX_ENVELOPE];
-    static uint8_t enc[WEB_MAX_ENVELOPE + 2];
-    if (len > WEB_MAX_PAYLOAD || !page_link_up()) return false;
-
-    env[0] = WEB_PROTO_VERSION;
-    env[1] = type;
-    memcpy(&env[2], payload, len);   // memcpy, not a cast: &env[2] isn't word aligned
-    uint16_t crc = crc16_ccitt(env, 2 + len);
-    env[2 + len] = crc & 0xFF;
-    env[3 + len] = crc >> 8;
-
-    size_t n = cobs_encode(env, len + 4, enc);
-    enc[n++] = 0x00;
-    if (tud_cdc_write_available() < n) {
-        page_tx_full++;
-        return false;
-    }
-    tud_cdc_write(enc, n);
-    tud_cdc_write_flush();
-    return true;
-}
-
-// Debug text for the page, alongside printf on the UART
-static void page_log(const char *fmt, ...)
-{
-    char text[WEB_MAX_LOG_LEN + 1];
-    va_list args;
-    va_start(args, fmt);
-    int len = vsnprintf(text, sizeof(text), fmt, args);
-    va_end(args);
-    if (len < 0) return;
-    if (len > WEB_MAX_LOG_LEN) len = WEB_MAX_LOG_LEN;
-    page_send(MSG_LOG, text, len);
+    static char buf[80];
+    snprintf(buf, sizeof(buf), "%s%s%s%s%s%s", r & TENNIS_RESET_POWER ? " power-on/brownout" : "",
+             r & TENNIS_RESET_BROWNOUT ? " BROWNOUT" : "", r & TENNIS_RESET_RUN ? " reset-pin" : "",
+             r & TENNIS_RESET_DEBUG ? " debugger" : "", r & TENNIS_RESET_WATCHDOG ? " watchdog" : "",
+             r ? "" : " unknown");
+    return buf;
 }
 
 // ==================================================
-// === remote link (UDP over the access point)
+// === remotes (core 0 writes, core 1 reads)
 // ==================================================
-// Packets are copied out of lwIP in the receive callback, with their arrival
-// time, and forwarded by protothread_remote_rx. Single producer (the lwIP
+// When each remote was last heard from; 0 = never. A 32-bit store/load can't tear.
+static volatile uint32_t remote_last_ms[2] = { 0, 0 };
+static volatile int remote_last_swing_dps[2] = { 0, 0 };
+static volatile int ap_stations = 0;
+
+static bool remote_connected(int p)
+{
+    uint32_t t = remote_last_ms[p];
+    return t != 0 && (now_ms() - t) < REMOTE_TIMEOUT_MS;
+}
+
+// Swings and button presses, core 0 -> core 1
+typedef struct {
+    uint8_t type;      // PKT_SWING or PKT_BUTTON
+    uint8_t player;    // 0 or 1
+    int16_t peak_dps;
+    int16_t aim_dps;
+} input_event_t;
+static queue_t input_queue;
+
+// Haptic requests, core 1 -> core 0 (lwIP stays on core 0): the player, 0 or 1
+static queue_t haptic_queue;
+
+// ==================================================
+// === networking (core 0)
+// ==================================================
+// Packets are copied out of lwIP in the receive callback, with the sender's
+// address, and handled by protothread_net. Single producer (the lwIP
 // background IRQ) and single consumer (the thread), both on core 0.
 typedef struct {
     tennis_pkt_t pkt;
-    uint32_t arrival_ms;
     ip_addr_t addr;
-} remote_rx_entry_t;
+} rx_entry_t;
 
-#define REMOTE_RX_RING_SIZE 16
-static remote_rx_entry_t remote_rx_ring[REMOTE_RX_RING_SIZE];
-static volatile uint32_t remote_rx_head = 0, remote_rx_tail = 0;
+#define RX_RING_SIZE 16
+static rx_entry_t rx_ring[RX_RING_SIZE];
+static volatile uint32_t rx_head = 0, rx_tail = 0;
+static uint32_t rx_dropped = 0;       // ring full
+static uint32_t rx_high_water = 0;    // most entries waiting in the ring at once
+// Per remote: new packets, and packets lost on the air (gaps in seq), both
+// since boot, for the once-a-second status line
+static uint32_t rx_packets[2] = { 0, 0 }, rx_lost[2] = { 0, 0 };
 
 static struct udp_pcb *remote_pcb;
-
-// Where each remote last sent from, so haptic commands can be sent back.
-// Index 0 is player 1.
 static ip_addr_t remote_addr[2];
 static bool remote_seen[2] = { false, false };
 
@@ -137,14 +158,17 @@ static void remote_udp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p,
                             const ip_addr_t *addr, u16_t port)
 {
     if (p == NULL) return;
-    uint32_t next = (remote_rx_head + 1) % REMOTE_RX_RING_SIZE;
-    if (p->tot_len == sizeof(tennis_pkt_t) && next != remote_rx_tail) {
-        remote_rx_entry_t *e = &remote_rx_ring[remote_rx_head];
-        pbuf_copy_partial(p, &e->pkt, sizeof(tennis_pkt_t), 0);
-        e->arrival_ms = now_ms();
-        ip_addr_copy(e->addr, *addr);
-        if (e->pkt.magic == TENNIS_MAGIC && (e->pkt.player == 1 || e->pkt.player == 2)) {
-            remote_rx_head = next;
+    uint32_t next = (rx_head + 1) % RX_RING_SIZE;
+    if (p->tot_len == sizeof(tennis_pkt_t)) {
+        if (next == rx_tail) {
+            rx_dropped++;
+        } else {
+            rx_entry_t *e = &rx_ring[rx_head];
+            pbuf_copy_partial(p, &e->pkt, sizeof(tennis_pkt_t), 0);
+            ip_addr_copy(e->addr, *addr);
+            if (e->pkt.magic == TENNIS_MAGIC && (e->pkt.player == 1 || e->pkt.player == 2)) rx_head = next;
+            uint32_t waiting = (rx_head + RX_RING_SIZE - rx_tail) % RX_RING_SIZE;
+            if (waiting > rx_high_water) rx_high_water = waiting;
         }
     }
     pbuf_free(p);
@@ -177,178 +201,321 @@ static void remote_send_haptic(int p, uint16_t ms)
     cyw43_arch_lwip_end();
 }
 
-// Forward each remote packet to the page as soon as it arrives
-static PT_THREAD (protothread_remote_rx(struct pt *pt))
+// What the console knows about each remote's link, for the log
+typedef struct {
+    int      last_seq;           // -1 before the first packet
+    uint32_t last_rx_ms;         // console clock at the last new packet
+    uint32_t last_hb_remote_ms;  // the remote's clock in its last heartbeat (0 = none yet)
+    int16_t  rssi;               // from its heartbeats (tennis_net.h)
+    uint16_t send_fails;
+    uint16_t reset_cause;
+    bool     had_heartbeat;
+} link_info_t;
+static link_info_t link_info[2] = { { .last_seq = -1 }, { .last_seq = -1 } };
+
+// Log a silence this long (4 heartbeats): the remote drops to auto at REMOTE_TIMEOUT_MS
+#define SILENCE_LOG_MS 400
+
+// The log entries for one new (not duplicate) packet from player p. A silence
+// is explained from the packet that ends it:
+//  - the remote's clock went back: it rebooted (its reset cause says why);
+//  - packets are missing (seq jumped): they were lost on the air;
+//  - none missing: the remote didn't send (its core 0 was held up).
+static void log_link(int p, const tennis_pkt_t *pkt, int delta, bool *rebooted)
+{
+    link_info_t *L = &link_info[p];
+    uint32_t now = now_ms();
+    bool hb = pkt->type == PKT_HEARTBEAT;
+    *rebooted = hb && L->had_heartbeat && pkt->remote_ms + 50 < L->last_hb_remote_ms;
+    if (L->last_seq >= 0) {
+        uint32_t silent = now - L->last_rx_ms;
+        if (*rebooted) {
+            LOG("P%d REBOOTED (up %lu ms, silent here %lu ms); reset cause:%s", p + 1,
+                (unsigned long)pkt->remote_ms, (unsigned long)silent, reset_text(HB_RESET(pkt)));
+        } else if (silent >= SILENCE_LOG_MS) {
+            if (delta - 1 >= 2) {
+                LOG("P%d silent %lu ms: %d packets lost on the air (RSSI %d dBm)", p + 1,
+                    (unsigned long)silent, delta - 1, hb ? HB_RSSI(pkt) : L->rssi);
+            } else {
+                LOG("P%d silent %lu ms with no packets missing: the remote didn't send%s", p + 1,
+                    (unsigned long)silent, hb ? "" : " (see its next heartbeat)");
+            }
+        }
+    }
+    if (hb) {
+        if (!L->had_heartbeat) {
+            LOG("P%d first heartbeat: up %lu ms, reset cause:%s, RSSI %d dBm", p + 1,
+                (unsigned long)pkt->remote_ms, reset_text(HB_RESET(pkt)), HB_RSSI(pkt));
+        }
+        // The remote measures its own heartbeat spacing: a long one is its core 0 held up
+        if (HB_GAP_MS(pkt) > 3 * HEARTBEAT_MS) {
+            LOG("P%d says its heartbeat was %d ms late (its core 0 was held up)", p + 1,
+                HB_GAP_MS(pkt) - HEARTBEAT_MS);
+        }
+        if (L->had_heartbeat && !*rebooted && HB_SEND_FAILS(pkt) != L->send_fails) {
+            LOG("P%d says %u of its sends failed (it couldn't transmit: link or IP down)", p + 1,
+                (unsigned)(uint16_t)(HB_SEND_FAILS(pkt) - L->send_fails));
+        }
+        L->rssi = HB_RSSI(pkt);
+        L->send_fails = HB_SEND_FAILS(pkt);
+        L->reset_cause = HB_RESET(pkt);
+        L->last_hb_remote_ms = pkt->remote_ms;
+        L->had_heartbeat = true;
+    }
+    L->last_rx_ms = now;
+    L->last_seq = pkt->seq;
+}
+
+// Remote packets in, haptic requests out
+static PT_THREAD (protothread_net(struct pt *pt))
 {
     PT_BEGIN(pt);
     while (1) {
-        PT_YIELD_UNTIL(pt, remote_rx_tail != remote_rx_head);
-        remote_rx_entry_t *e = &remote_rx_ring[remote_rx_tail];
+        PT_YIELD_UNTIL(pt, rx_tail != rx_head || !queue_is_empty(&haptic_queue));
 
-        if (page_link_up()) {
-            web_remote_pkt_t msg = { .console_ms = e->arrival_ms, .pkt = e->pkt };
-            if (!page_send(MSG_REMOTE_PKT, &msg, sizeof(msg))) {
-                // USB buffer full: keep the packet and retry on the next pass
-                PT_YIELD(pt);
+        while (rx_tail != rx_head) {
+            const rx_entry_t *e = &rx_ring[rx_tail];
+            int p = e->pkt.player - 1;
+            link_info_t *L = &link_info[p];
+            remote_last_ms[p] = now_ms();
+            ip_addr_copy(remote_addr[p], e->addr);
+            if (!remote_seen[p]) {
+                remote_seen[p] = true;
+                LOG("P%d remote first heard from at %s", p + 1, ipaddr_ntoa(&e->addr));
+            }
+            // Swings and presses arrive up to EVENT_SENDS times with the same
+            // seq: act on the first copy only
+            int delta = L->last_seq < 0 ? 1 : ((e->pkt.seq - L->last_seq) & 0xff);
+            if (delta == 0) {
+                rx_tail = (rx_tail + 1) % RX_RING_SIZE;
                 continue;
             }
-        }
-        // With no page listening, packets are only logged and dropped
+            bool rebooted;
+            log_link(p, &e->pkt, delta, &rebooted);
+            // A forward jump is packets lost on the air (not after a reboot,
+            // when seq starts over)
+            if (!rebooted && delta > 1 && delta < 128) rx_lost[p] += delta - 1;
+            rx_packets[p]++;
 
-        int p = e->pkt.player - 1;
-        ip_addr_copy(remote_addr[p], e->addr);
-        if (!remote_seen[p]) {
-            remote_seen[p] = true;
-            printf("P%d remote first heard from at %s\n", p + 1, ipaddr_ntoa(&e->addr));
+            if (e->pkt.type == PKT_SWING || e->pkt.type == PKT_BUTTON) {
+                input_event_t in = { e->pkt.type, (uint8_t)p, e->pkt.peak_dps, e->pkt.aim_dps };
+                queue_try_add(&input_queue, &in);
+                if (e->pkt.type == PKT_SWING) {
+                    remote_last_swing_dps[p] = e->pkt.peak_dps;
+                    LOG("P%d swing %d dps (%u mg), gyro X %d", p + 1, e->pkt.peak_dps, e->pkt.peak_mg,
+                        e->pkt.aim_dps);
+                } else {
+                    LOG("P%d serve button", p + 1);
+                }
+            }
+            rx_tail = (rx_tail + 1) % RX_RING_SIZE;
         }
-        if (e->pkt.type == PKT_SWING) {
-            printf("P%d swing %d dps, %u ms\n", p + 1, e->pkt.peak_dps, e->pkt.duration_ms);
-        } else if (e->pkt.type == PKT_BUTTON) {
-            printf("P%d serve button\n", p + 1);
-        }
-        remote_rx_tail = (remote_rx_tail + 1) % REMOTE_RX_RING_SIZE;
+
+        uint8_t hp;
+        while (queue_try_remove(&haptic_queue, &hp)) remote_send_haptic(hp, HAPTIC_HIT_MS);
     }
     PT_END(pt);
 }
 
 // ==================================================
-// === page link: receiving
+// === status (core 0)
 // ==================================================
-static void page_handle_message(const uint8_t *enc, size_t len)
-{
-    static uint8_t env[WEB_MAX_ENVELOPE + 2];
-    size_t n = cobs_decode(enc, len, env);
-    if (n < 4) { page_rx_bad++; return; }
-    uint16_t crc = crc16_ccitt(env, n - 2);
-    if ((uint16_t)(env[n - 2] | (env[n - 1] << 8)) != crc || env[0] != WEB_PROTO_VERSION) {
-        page_rx_bad++;
-        return;
-    }
-    const uint8_t *payload = &env[2];
-    size_t payload_len = n - 4;
+// Frame statistics from core 1, for the status line
+static volatile uint32_t frame_count = 0, frame_us_max = 0, frame_overruns = 0;
 
-    switch (env[1]) {
-    case MSG_PING:
-        if (payload_len == sizeof(web_ping_t)) {
-            web_ping_t ping;
-            memcpy(&ping, payload, sizeof(ping));   // copy, not a cast: alignment
-            web_pong_t pong = { .browser_ms = ping.browser_ms, .console_ms = now_ms() };
-            page_send(MSG_PONG, &pong, sizeof(pong));   // dropped if full; the page pings again
-        }
-        break;
-    case MSG_HAPTIC:
-        if (payload_len == sizeof(web_haptic_t)) {
-            web_haptic_t cmd;
-            memcpy(&cmd, payload, sizeof(cmd));
-            if (cmd.player == 1 || cmd.player == 2) remote_send_haptic(cmd.player - 1, cmd.duration_ms);
-        }
-        break;
-    default:
-        page_rx_bad++;
-        break;
-    }
-}
-
-// Collect bytes until a 0x00 delimiter ends a message. An overlong message is
-// discarded up to the next delimiter.
-#define PAGE_RX_BUF_SIZE 256
-static uint8_t page_rx_buf[PAGE_RX_BUF_SIZE];
-static size_t page_rx_len = 0;
-static bool page_rx_overflow = false;
-
-static void page_rx_byte(uint8_t b)
-{
-    if (b != 0x00) {
-        if (page_rx_len < PAGE_RX_BUF_SIZE) page_rx_buf[page_rx_len++] = b;
-        else page_rx_overflow = true;
-        return;
-    }
-    if (!page_rx_overflow && page_rx_len > 0) page_handle_message(page_rx_buf, page_rx_len);
-    page_rx_len = 0;
-    page_rx_overflow = false;
-}
-
-// ==================================================
-// === access point status
-// ==================================================
-// Which stations (remotes) have joined the access point. A remote that has
-// joined but sends nothing points at the remote's firmware; one that never
-// joins points at WiFi (wrong SSID/password, wrong firmware, not powered).
-#define AP_MAX_LISTED 4
-static bool ap_status_dirty = true;   // report again, e.g. when a page connects
-
-static PT_THREAD (protothread_ap_status(struct pt *pt))
+// At 10 Hz: remote <-> auto changes, the access point's station list, and
+// stalls of this core. Once a second: the status line.
+static PT_THREAD (protothread_status(struct pt *pt))
 {
     PT_BEGIN(pt);
-    static int last_count = -1;
+    static uint32_t last_frames = 0, last_tick_ms = 0;
+    static uint32_t last_packets[2] = { 0, 0 }, last_lost[2] = { 0, 0 };
+    static bool was_connected[2] = { false, false };
+    static int tick = 0, last_count = -1;
+    static uint8_t last_macs[4 * 6];
     PT_INTERVAL_INIT();
     while (1) {
-        PT_YIELD_INTERVAL(1000000);
-        uint8_t macs[AP_MAX_LISTED * 6];
-        int count = AP_MAX_LISTED;
+        PT_YIELD_INTERVAL(100000);
+        uint32_t now = now_ms();
+        // Core 0 runs the network: if this thread runs late, so did packet handling
+        if (last_tick_ms && now - last_tick_ms > 300) LOG("console core 0 held up %lu ms", (unsigned long)(now - last_tick_ms - 100));
+        last_tick_ms = now;
+
+        for (int p = 0; p < 2; p++) {
+            bool c = remote_connected(p);
+            if (c != was_connected[p]) {
+                if (c) LOG("P%d -> remote", p + 1);
+                else LOG("P%d -> auto: nothing for %lu ms (last seq %d, RSSI %d dBm)", p + 1,
+                         (unsigned long)(now - link_info[p].last_rx_ms), link_info[p].last_seq, link_info[p].rssi);
+                was_connected[p] = c;
+            }
+        }
+
+        if (++tick % 10 != 0) continue;
+
+        // Stations joining and leaving the access point
+        int count = 4;
+        uint8_t macs[4 * 6];
+        memset(macs, 0, sizeof(macs));
         cyw43_arch_lwip_begin();
         cyw43_wifi_ap_get_stas(&cyw43_state, &count, macs);
         cyw43_arch_lwip_end();
-        if (count == last_count && !ap_status_dirty) continue;
-        last_count = count;
-        ap_status_dirty = false;
-
-        char list[AP_MAX_LISTED * 18 + 1] = "";
-        int listed = count < AP_MAX_LISTED ? count : AP_MAX_LISTED;
-        for (int i = 0; i < listed; i++) {
-            const uint8_t *m = &macs[6 * i];
-            snprintf(list + strlen(list), sizeof(list) - strlen(list), "%s%02x:%02x:%02x:%02x:%02x:%02x",
-                     i ? " " : "", m[0], m[1], m[2], m[3], m[4], m[5]);
+        ap_stations = count;
+        if (count != last_count || memcmp(macs, last_macs, sizeof(macs)) != 0) {
+            char list[4 * 18 + 1] = "";
+            for (int i = 0; i < count && i < 4; i++) {
+                const uint8_t *m = &macs[6 * i];
+                snprintf(list + strlen(list), sizeof(list) - strlen(list), " %02x:%02x:%02x:%02x:%02x:%02x",
+                         m[0], m[1], m[2], m[3], m[4], m[5]);
+            }
+            LOG("AP stations: %d%s", count, list);
+            last_count = count;
+            memcpy(last_macs, macs, sizeof(macs));
         }
-        printf("%d station(s) on %s %s\n", count, TENNIS_SSID, list);
-        page_log("%d station(s) on %s %s", count, TENNIS_SSID, list);
+
+        // Per remote: packets this second (10 heartbeats/s expected), lost this
+        // second (and since boot), and its RSSI
+        uint32_t frames = frame_count;
+        LOG("%d sta; P1 %s %lu/s lost %lu (%lu) %d dBm; P2 %s %lu/s lost %lu (%lu) %d dBm; "
+            "rx ring max %lu dropped %lu; %lu fps, frame max %lu us, overruns %lu",
+            count,
+            remote_connected(0) ? "remote" : "auto", (unsigned long)(rx_packets[0] - last_packets[0]),
+            (unsigned long)(rx_lost[0] - last_lost[0]), (unsigned long)rx_lost[0], link_info[0].rssi,
+            remote_connected(1) ? "remote" : "auto", (unsigned long)(rx_packets[1] - last_packets[1]),
+            (unsigned long)(rx_lost[1] - last_lost[1]), (unsigned long)rx_lost[1], link_info[1].rssi,
+            (unsigned long)rx_high_water, (unsigned long)rx_dropped,
+            (unsigned long)(frames - last_frames), (unsigned long)frame_us_max, (unsigned long)frame_overruns);
+        for (int p = 0; p < 2; p++) { last_packets[p] = rx_packets[p]; last_lost[p] = rx_lost[p]; }
+        last_frames = frames;
+        frame_us_max = 0;
+        rx_high_water = 0;
     }
     PT_END(pt);
 }
 
-// Runs TinyUSB and reads from the page. All TinyUSB calls stay on core 0 in
-// protothreads, which never interrupt each other: TinyUSB isn't thread-safe.
-static PT_THREAD (protothread_page_link(struct pt *pt))
+// ==================================================
+// === game and drawing (core 1)
+// ==================================================
+static sim_t sim;   // core 1 only
+
+static float rand01(void) { return (float)rand() / ((float)RAND_MAX + 1.0f); }
+
+static void handle_game_events(void)
+{
+    game_event_t ev[SIM_MAX_EVENTS];
+    int n = sim_take_events(&sim, ev, SIM_MAX_EVENTS);
+    for (int i = 0; i < n; i++) {
+        switch (ev[i].type) {
+        case EV_HIT:
+            sound_play(SFX_HIT);
+            // Buzz the hitter's remote on contact
+            if (remote_connected(ev[i].player)) {
+                uint8_t p = (uint8_t)ev[i].player;
+                queue_try_add(&haptic_queue, &p);
+            }
+            break;
+        case EV_BOUNCE: if (ev[i].loud) sound_play(SFX_BOUNCE); break;
+        case EV_NET:    sound_play(SFX_NET); break;
+        case EV_CHEER:  sound_play(SFX_CHEER); break;
+        default: break;
+        }
+    }
+}
+
+// Once per VGA frame: apply remote input, step the game by the time that
+// passed (fixed DT steps), and draw
+static PT_THREAD (protothread_frame(struct pt *pt))
 {
     PT_BEGIN(pt);
-    static bool was_up = false;
+    static uint64_t last_us, acc_us;
+    static const uint64_t step_us = (uint64_t)(DT_MS * 1000.0 + 0.5);
+    last_us = time_us_64();
+    acc_us = 0;
     while (1) {
-        tud_task();
+        // Wait for the signal that the buffer's changed
+        PT_YIELD_UNTIL(pt, draw_start_signal());
+        gpio_put(FRAME_GPIO, 1);
+        uint64_t start = time_us_64();
 
-        bool up = page_link_up();
-        if (up && !was_up) {
-            printf("page connected\n");
-            page_log("Pico Tennis console, protocol v%d", WEB_PROTO_VERSION);
-            ap_status_dirty = true;   // tell the new page who has joined the access point
-        } else if (!up && was_up) {
-            printf("page disconnected (%lu sends refused, %lu bad messages)\n",
-                   (unsigned long)page_tx_full, (unsigned long)page_rx_bad);
-            page_rx_len = 0;
-            page_rx_overflow = false;
+        input_event_t in;
+        while (queue_try_remove(&input_queue, &in)) {
+            if (in.type == PKT_SWING) sim_on_swing(&sim, in.player, in.peak_dps, in.aim_dps);
+            else sim_on_button(&sim, in.player);
         }
-        was_up = up;
 
-        while (tud_cdc_available()) {
-            uint8_t chunk[64];
-            uint32_t n = tud_cdc_read(chunk, sizeof(chunk));
-            for (uint32_t i = 0; i < n; i++) page_rx_byte(chunk[i]);
+        acc_us += start - last_us;
+        float dt_s = (start - last_us) / 1e6f;
+        last_us = start;
+        if (acc_us > MAX_CATCHUP_STEPS * step_us) acc_us = MAX_CATCHUP_STEPS * step_us;
+        while (acc_us >= step_us) {
+            sim_step(&sim);
+            handle_game_events();
+            acc_us -= step_us;
         }
-        PT_YIELD(pt);
+
+        hud_status_t hud;
+        for (int p = 0; p < 2; p++) {
+            hud.connected[p] = remote_connected(p);
+            hud.last_swing_dps[p] = remote_last_swing_dps[p];
+        }
+        hud.stations = ap_stations;
+        render_frame(&sim, &hud, dt_s);
+
+        uint32_t us = (uint32_t)(time_us_64() - start);
+        if (us > frame_us_max) frame_us_max = us;
+        // A frame that takes longer than one VGA frame draws into the buffer on screen
+        if (us > step_us) frame_overruns++;
+        frame_count++;
+        gpio_put(FRAME_GPIO, 0);
     }
     PT_END(pt);
 }
 // ################### END AI-GENERATED CODE ###################
 
 // ========================================
+// === core 1 main -- started in main below
+// ========================================
+void core1_main(){
+  // ################## BEGIN AI-GENERATED CODE ##################
+  pt_add_thread(protothread_frame);
+  // ################### END AI-GENERATED CODE ###################
+  // Start the scheduler
+  pt_schedule_start ;
+}
+
+// ========================================
 // === main
 // ========================================
 // USE ONLY C-sdk library
 int main(){
+  set_sys_clock_khz(150000, true) ;
   // initialize stio
   stdio_init_all() ;
+  // initialize VGA (before the WiFi driver claims a PIO state machine)
+  initVGA() ;
 
   // ################## BEGIN AI-GENERATED CODE ##################
-  printf("Tennis console\n");
+  printf("Tennis console (Pico 2 W)\n");
+  {
+      // Why this board started (BROWNOUT: the supply dipped)
+      uint32_t r = powman_hw->chip_reset;
+      uint16_t cause = 0;
+      if (r & POWMAN_CHIP_RESET_HAD_POR_BITS) cause |= TENNIS_RESET_POWER;
+      if (r & POWMAN_CHIP_RESET_HAD_BOR_BITS) cause |= TENNIS_RESET_BROWNOUT;
+      if (r & POWMAN_CHIP_RESET_HAD_RUN_LOW_BITS) cause |= TENNIS_RESET_RUN;
+      if (r & (POWMAN_CHIP_RESET_HAD_DP_RESET_REQ_BITS | POWMAN_CHIP_RESET_HAD_RESCUE_BITS)) cause |= TENNIS_RESET_DEBUG;
+      if (watchdog_caused_reboot()) cause |= TENNIS_RESET_WATCHDOG;
+      printf("Reset cause:%s\n", reset_text(cause));
+  }
+  sound_init();
+  gpio_init(FRAME_GPIO);
+  gpio_set_dir(FRAME_GPIO, GPIO_OUT);
+  gpio_put(FRAME_GPIO, 0);
+  queue_init(&input_queue, sizeof(input_event_t), 16);
+  queue_init(&haptic_queue, sizeof(uint8_t), 8);
+  srand(time_us_32());
+  sim_init(&sim, remote_connected, rand01);
+  render_init();
   // ################### END AI-GENERATED CODE ###################
 
   // ===== WiFi access point (from pico-examples access_point) =====
@@ -360,6 +527,8 @@ int main(){
   // ################## BEGIN AI-GENERATED CODE ##################
   const char *ap_name = TENNIS_SSID;
   const char *password = TENNIS_PASSWORD;
+  // Off the driver's default channel 3 (see tennis_net.h)
+  cyw43_wifi_ap_set_channel(&cyw43_state, TENNIS_AP_CHANNEL);
   // ################### END AI-GENERATED CODE ###################
 
   cyw43_arch_enable_ap_mode(ap_name, password, CYW43_AUTH_WPA2_AES_PSK);
@@ -384,22 +553,20 @@ int main(){
   // ################## BEGIN AI-GENERATED CODE ##################
   remote_udp_init();
   cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
-
-  int max_stations = 0;
-  cyw43_arch_lwip_begin();
-  cyw43_wifi_ap_get_max_stas(&cyw43_state, &max_stations);
-  cyw43_arch_lwip_end();
-  printf("Access point '%s' up at %s, UDP port %d, up to %d stations\n",
-         ap_name, ip4addr_ntoa(&gw), TENNIS_UDP_PORT, max_stations);
-
-  // USB serial to the page (our own descriptors in usb_descriptors.c)
-  tusb_init();
-
-  pt_add_thread(protothread_remote_rx);
-  pt_add_thread(protothread_page_link);
-  pt_add_thread(protothread_ap_status);
+  printf("Access point '%s' up at %s, channel %d, UDP port %d\n", ap_name, ip4addr_ntoa(&gw),
+         TENNIS_AP_CHANNEL, TENNIS_UDP_PORT);
   // ################### END AI-GENERATED CODE ###################
 
+  // Bruce Land: with protothreads, give core 0 a moment before starting core 1
+  sleep_ms(10);
+  // start core 1
+  multicore_reset_core1();
+  multicore_launch_core1(&core1_main);
+  // add threads
+  // ################## BEGIN AI-GENERATED CODE ##################
+  pt_add_thread(protothread_net);
+  pt_add_thread(protothread_status);
+  // ################### END AI-GENERATED CODE ###################
   // start scheduler
   pt_schedule_start ;
 }

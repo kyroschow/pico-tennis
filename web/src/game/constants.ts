@@ -68,8 +68,11 @@ export const VOLLEY_READY_M = 3;       // where a volleyer recovers to, from the
 // Hit window: a swing counts while the ball is within this distance of the
 // player's hitting line. Swinging while the ball is still in front is early.
 export const HIT_ZONE_M = 1.5;
-// Early/late timing moves the aim point sideways by up to this much
-export const AIM_SPREAD_M = 3.5;
+// Shot direction, from Patrick's hardware tests: gyro X at the swing's peak
+// acceleration (the remote's aim_dps) beyond +/-AIM_DEADBAND_DPS sends the ball
+// HIT_ANGLE_DEG to the player's left (+) or right (-); inside it, straight
+export const AIM_DEADBAND_DPS = 100;
+export const HIT_ANGLE_DEG = 30;
 // Swing speed maps to the ball's flight time to its landing point
 export const SWING_SLOW_DPS = 300;
 export const SWING_FAST_DPS = 1500;

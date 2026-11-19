@@ -11,7 +11,7 @@ const hex = (s: string): Uint8Array => new Uint8Array(s.trim().split(/\s+/).map(
 const toHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join(' ');
 const withoutDelimiter = (wire: Uint8Array): Uint8Array => wire.subarray(0, wire.length - 1);
 
-const SWING_WIRE = hex('06 01 01 40 e2 01 08 7e 02 02 07 9f 86 01 03 2e fb 01 07 6a ff 94 11 27 8c 00');
+const SWING_WIRE = hex('06 02 01 40 e2 01 08 7e 02 02 07 9f 86 01 03 d2 04 01 0b 6a ff 94 11 5c fe 1c 0c 70 b1 00');
 
 describe('CRC-16/CCITT-FALSE', () => {
   it('matches the standard check value', () => {
@@ -44,11 +44,11 @@ describe('COBS', () => {
 
 describe('messages', () => {
   it('encodes PING exactly as the worked example', () => {
-    expect(toHex(encodePing(256))).toBe('03 01 81 02 01 01 03 01 f4 00');
+    expect(toHex(encodePing(256))).toBe('03 02 81 02 01 01 03 e1 3a 00');
   });
 
   it('encodes HAPTIC exactly as the firmware test vector', () => {
-    expect(toHex(encodeHaptic(1, 80))).toBe('04 01 82 01 02 50 03 e8 55 00');
+    expect(toHex(encodeHaptic(1, 80))).toBe('04 02 82 01 02 50 03 08 9b 00');
   });
 
   it('decodes the REMOTE_PKT test vector', () => {
@@ -56,10 +56,10 @@ describe('messages', () => {
     expect(msg.ok).toBe(true);
     if (!msg.ok) return;
     expect(msg.type).toBe(MSG.REMOTE_PKT);
-    expect(msg.payloadLength).toBe(20);
+    expect(msg.payloadLength).toBe(24);
     expect(decodeRemotePkt(msg.dv)).toEqual({
       consoleMs: 123456, type: PKT.SWING, player: 2, seq: 7, remoteMs: 99999,
-      peakDps: -1234, durationMs: 0, pitchDeg: -1.5, rollDeg: 45,
+      peakDps: 1234, durationMs: 0, pitchDeg: -1.5, rollDeg: 45, aimDps: -420, peakG: 3.1,
     });
   });
 
@@ -69,12 +69,12 @@ describe('messages', () => {
     flipped[10] ^= 0x01;
     expect(parseEnvelope(withoutDelimiter(cobsEncode(flipped)))).toEqual({ ok: false, error: 'crc' });
 
-    const v2 = env.slice();
-    v2[0] = 2;
-    const crc = crc16(v2.subarray(0, v2.length - 2));
-    v2[v2.length - 2] = crc & 0xff;
-    v2[v2.length - 1] = crc >> 8;
-    expect(parseEnvelope(withoutDelimiter(cobsEncode(v2)))).toEqual({ ok: false, error: 'version', version: 2 });
+    const v3 = env.slice();
+    v3[0] = 3;
+    const crc = crc16(v3.subarray(0, v3.length - 2));
+    v3[v3.length - 2] = crc & 0xff;
+    v3[v3.length - 1] = crc >> 8;
+    expect(parseEnvelope(withoutDelimiter(cobsEncode(v3)))).toEqual({ ok: false, error: 'version', version: 3 });
   });
 });
 

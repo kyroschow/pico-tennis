@@ -1,9 +1,11 @@
 // Scrolling strip chart on a canvas, in the style of the Lab 3 / MPU6050 demo
 // VGA plots: x, y, z in white, red, green on black, cyan axes.
 
+import { aimSide } from '../game/movement';
 import type { Trace } from './trace';
 
 export const AXIS_COLORS = ['#ffffff', '#ff5c5c', '#4dff6a'];   // x, y, z
+export const MAG_COLOR = '#ff8cf0';                               // |a|
 const AXIS_LINE = '#00c8c8';
 const GRID = 'rgba(0, 200, 200, 0.22)';
 const LABEL = '#9fdede';
@@ -19,6 +21,8 @@ export interface HLine {
   value: number;
   color: string;
   label?: string;
+  /** Put the label under the line (by default: above a positive value, under a negative one) */
+  labelBelow?: boolean;
 }
 
 export interface ChartFrame {
@@ -139,7 +143,7 @@ export class StripChart {
       if (hl.label) {
         ctx.fillStyle = hl.color;
         ctx.textAlign = 'right';
-        ctx.fillText(hl.label, M.left + pw - 4, y + (hl.value >= 0 ? -8 : 8));
+        ctx.fillText(hl.label, M.left + pw - 4, y + ((hl.labelBelow ?? hl.value < 0) ? 8 : -8));
       }
     }
     ctx.setLineDash([]);
@@ -155,7 +159,8 @@ export class StripChart {
       ctx.lineTo(x, M.top + ph);
       ctx.stroke();
       ctx.fillStyle = MARK;
-      ctx.fillText(`swing ${m.peakDps}°/s`, x + 4, M.top + 8);
+      const dir = ['left', 'straight', 'right'][aimSide(m.aimDps) + 1];
+      ctx.fillText(`swing ${m.peakG.toFixed(2)} g → ${m.peakDps}°/s, gx ${m.aimDps}°/s → ${dir}`, x + 4, M.top + 8);
     }
 
     // Traces: bucket samples by pixel column and draw each column's

@@ -9,7 +9,7 @@
 // COBS-encoded (no 0x00 inside) and followed by a single 0x00 delimiter.
 //
 //   type  direction        payload
-//   0x01  console -> page  REMOTE_PKT  20 B: u32 console_ms + the remote's 16-byte packet
+//   0x01  console -> page  REMOTE_PKT  24 B: u32 console_ms + the remote's 20-byte packet
 //   0x02  console -> page  PONG         8 B: u32 browser_ms (echoed), u32 console_ms
 //   0x03  console -> page  LOG          0..200 B of text
 //   0x81  page -> console  PING         4 B: u32 browser_ms
@@ -17,7 +17,7 @@
 //
 // No DOM or Three.js in here, so it runs under Vitest in Node.
 
-export const PROTO_VERSION = 1;
+export const PROTO_VERSION = 2;
 export const MAX_ENVELOPE = 254;
 
 export const MSG = {
@@ -37,7 +37,7 @@ export const PKT = {
 } as const;
 
 export const TENNIS_MAGIC = 0x7e;
-export const HEARTBEAT_MS = 500;
+export const HEARTBEAT_MS = 100;
 export const REMOTE_TIMEOUT_MS = 2000;
 
 // ---------------------------------------------------------------- framing
@@ -151,13 +151,15 @@ export interface RemotePkt {
   player: number;      // 1 or 2
   seq: number;
   remoteMs: number;    // remote clock when the event happened
-  peakDps: number;     // swing: peak rate, + forehand / - backhand
+  peakDps: number;     // swing: strength, the peak |accel| on the 300..1500 deg/s scale
   durationMs: number;  // swing: time above the start threshold
   pitchDeg: number;
   rollDeg: number;
+  aimDps: number;      // swing: gyro X at the peak |accel|; + = left, - = right
+  peakG: number;       // swing: peak |accel|, g
 }
 
-export const REMOTE_PKT_PAYLOAD = 20;
+export const REMOTE_PKT_PAYLOAD = 24;
 
 /** Payload offsets from web_remote_pkt_t; the payload starts at envelope offset 2. */
 export function decodeRemotePkt(dv: DataView): RemotePkt {
@@ -173,6 +175,8 @@ export function decodeRemotePkt(dv: DataView): RemotePkt {
     durationMs: dv.getUint16(p + 14, true),
     pitchDeg: dv.getInt16(p + 16, true) / 100,
     rollDeg: dv.getInt16(p + 18, true) / 100,
+    aimDps: dv.getInt16(p + 20, true),
+    peakG: dv.getUint16(p + 22, true) / 1000,
   };
 }
 

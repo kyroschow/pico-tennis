@@ -13,12 +13,13 @@ if (EXISTS ${picoVscode})
 endif()
 # ====================================================================================
 
-# pico-tennis firmware: the console (WiFi-to-USB bridge) and the two remotes.
+# pico-tennis firmware: the console (Pico 2 W: game, VGA, sound) and the two remotes (Pico W).
 # The browser half of the project is in web/.
 #
 # ################## BEGIN AI-GENERATED CODE ##################
-# Every board in this project is a Pico W (RP2040 + CYW43 radio)
-set(PICO_BOARD pico_w CACHE STRING "Board type")
+# build/ is for the remotes (Pico W, RP2040 + CYW43 radio). firmware/CMakeLists.txt
+# builds the console (Pico 2 W) in a nested pico2_w build inside it.
+set(PICO_BOARD pico2_w CACHE STRING "Board type")
 
 cmake_minimum_required(VERSION 3.13)
 

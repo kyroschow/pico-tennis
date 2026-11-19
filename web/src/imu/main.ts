@@ -4,10 +4,12 @@
 // swing, step through it, and save it as CSV.
 
 import './imu.css';
-import { AXIS_COLORS, StripChart, type HLine } from './chart';
+import { AIM_DEADBAND_DPS } from '../game/constants';
+import { aimSide } from '../game/movement';
+import { AXIS_COLORS, MAG_COLOR, StripChart, type HLine } from './chart';
 import { lpfTimeConstantMs, type DashLine, type RemoteConfig } from './lines';
 import { RemoteLink, describeRemoteStatus } from './link';
-import { CHANNELS, Trace } from './trace';
+import { ACCEL_MAG, Trace } from './trace';
 
 const BUFFER_SECONDS = 120;
 const MAX_RATE_HZ = 1000;
@@ -18,8 +20,10 @@ const DEFAULT_LPF = 3;
 const LPF_MAX = 8;
 const LAB3_LPF = 5;
 
-const CHANNEL_NAMES = ['ax', 'ay', 'az', 'gx', 'gy', 'gz'];
-const CHANNEL_UNITS = ['g', 'g', 'g', '°/s', '°/s', '°/s'];
+const CHANNEL_NAMES = ['ax', 'ay', 'az', 'gx', 'gy', 'gz', '|a|'];
+const CHANNEL_UNITS = ['g', 'g', 'g', '°/s', '°/s', '°/s', 'g'];
+const channelColor = (c: number): string => (c === ACCEL_MAG ? MAG_COLOR : AXIS_COLORS[c % 3]);
+const AIM_WORDS = ['left', 'straight', 'right'];
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -53,7 +57,7 @@ let triggeredBy = '';
 const gyroChart = new StripChart($('gyro-chart'), 'Gyro, low-passed', '°/s',
   [0, 1, 2].map((i) => ({ index: 3 + i, label: CHANNEL_NAMES[3 + i], color: AXIS_COLORS[i] })));
 const accelChart = new StripChart($('accel-chart'), 'Accel, low-passed', 'g',
-  [0, 1, 2].map((i) => ({ index: i, label: CHANNEL_NAMES[i], color: AXIS_COLORS[i] })));
+  [0, 1, 2, ACCEL_MAG].map((i) => ({ index: i, label: CHANNEL_NAMES[i], color: channelColor(i) })));
 
 const statusEl = $('status');
 const logEl = $('log');
@@ -87,16 +91,17 @@ selectValue(accelSel, settings.accelRange);
 triggerBox.checked = settings.trigger;
 triggerDps.value = String(settings.triggerDps);
 
-// Readout table: now / min / max over the visible window
+// Readout table: now / min / max over the visible window, |a| after the accel axes
+const READOUT_ORDER = [0, 1, 2, ACCEL_MAG, 3, 4, 5];
 const readoutCells: HTMLTableCellElement[][] = [];
 const tbody = $('readout').querySelector('tbody')!;
-for (let c = 0; c < CHANNELS; c++) {
+for (const c of READOUT_ORDER) {
   const tr = tbody.insertRow();
   if (c === 3) tr.className = 'sep';
   const name = tr.insertCell();
   name.textContent = `${CHANNEL_NAMES[c]} ${CHANNEL_UNITS[c]}`;
-  name.style.color = AXIS_COLORS[c % 3];
-  readoutCells.push([tr.insertCell(), tr.insertCell(), tr.insertCell()]);
+  name.style.color = channelColor(c);
+  readoutCells[c] = [tr.insertCell(), tr.insertCell(), tr.insertCell()];
 }
 
 // ---------------------------------------------------------------- link
@@ -130,7 +135,9 @@ function handleLine(line: DashLine): void {
       break;
     }
     case 'swing':
-      trace.addSwing(line.tick, line.peakDps, line.durationMs);
+      trace.addSwing({
+        tick: line.tick, peakDps: line.peakDps, durationMs: line.durationMs, peakG: line.peakG, aimDps: line.aimDps,
+      });
       break;
     case 'config':
       config = line;
@@ -245,14 +252,14 @@ function viewRange(): [number, number | null] {
 }
 
 function fmt(v: number, c: number): string {
-  return c < 3 ? v.toFixed(2) : v.toFixed(0);
+  return c < 3 || c === ACCEL_MAG ? v.toFixed(2) : v.toFixed(0);
 }
 
 function updateReadout(t0: number, t1: number): void {
   const i0 = trace.lowerBound(t0);
   const i1 = trace.lowerBound(t1 + 0.5);
   let biggest = -1, biggestVal = 0;
-  for (let c = 0; c < CHANNELS; c++) {
+  for (const c of READOUT_ORDER) {
     const vals = trace.values[c];
     let lo = Infinity, hi = -Infinity;
     for (let i = i0; i < i1; i++) {
@@ -265,17 +272,20 @@ function updateReadout(t0: number, t1: number): void {
     cells[0].textContent = Number.isNaN(now) ? '-' : fmt(now, c);
     cells[1].textContent = lo === Infinity ? '-' : fmt(lo, c);
     cells[2].textContent = hi === -Infinity ? '-' : fmt(hi, c);
-    if (c >= 3) {
+    if (c >= 3 && c < ACCEL_MAG) {
       const peak = Math.abs(lo) > Math.abs(hi) ? lo : hi;
       if (Number.isFinite(peak) && Math.abs(peak) > Math.abs(biggestVal)) { biggest = c - 3; biggestVal = peak; }
     }
   }
-  // Which gyro axis a swing turns about, to compare with SWING_AXIS / SWING_SIGN
-  if (biggest >= 0 && Math.abs(biggestVal) >= 100) {
-    const sign = biggestVal > 0 ? 1 : -1;
-    const fw = config ? ` Firmware: SWING_AXIS ${config.swingAxis}, SWING_SIGN ${config.swingSign}.` : '';
-    hintEl.textContent = `Largest rotation in view: ${CHANNEL_NAMES[3 + biggest]} ${biggestVal.toFixed(0)}°/s ` +
-      `(axis ${biggest}, sign ${sign}).${fw}`;
+  // The newest swing in view, as the game reads it; without one, the biggest rotation
+  const swing = trace.swings.filter((m) => m.tick >= t0 && m.tick <= t1).pop();
+  if (swing) {
+    hintEl.textContent = `Swing: peak |a| ${swing.peakG.toFixed(2)} g → strength ${swing.peakDps}°/s; ` +
+      `gx at the peak ${swing.aimDps}°/s → ${AIM_WORDS[aimSide(swing.aimDps) + 1]} ` +
+      `(within ±${AIM_DEADBAND_DPS}°/s is straight); ${swing.durationMs} ms.`;
+  } else if (biggest >= 0 && Math.abs(biggestVal) >= 100) {
+    hintEl.textContent = `Largest rotation in view: ${CHANNEL_NAMES[3 + biggest]} ${biggestVal.toFixed(0)}°/s. ` +
+      `The shot's direction reads gx.`;
   } else {
     hintEl.textContent = '';
   }
@@ -291,8 +301,7 @@ function updateStats(): void {
   if (config) {
     parts.push(`remote P${config.player}, lpf ${config.lpfShift}, FS ±${config.gyroFsDps}°/s ±${config.accelFsG} g, ` +
       `dropped ${config.dropped}`);
-    parts.push(`swing detector: axis ${config.swingAxis}, sign ${config.swingSign}, ` +
-      `start ${config.swingStartDps}°/s, end ${config.swingEndDps}°/s`);
+    parts.push(`swing detector: |a| start ${config.startG} g, end ${config.endG} g, full power ${config.fastG} g`);
   }
   if (reboots) parts.push(`remote restarted ${reboots}×`);
   if (viewEnd !== null) {
@@ -315,18 +324,21 @@ window.setInterval(() => {
 if (new URLSearchParams(location.search).has('demo')) {
   let tick = 0;
   handleLine({ kind: 'config', player: 1, rateHz: 500, lpfShift: settings.lpf, gyroFsDps: 2000, accelFsG: 16,
-    swingAxis: 2, swingSign: 1, swingStartDps: 300, swingEndDps: 150, dropped: 0 });
+    startG: 2, endG: 1.3, fastG: 4, dropped: 0 });
   window.setInterval(() => {
     for (let k = 0; k < 10; k++) {
       tick += 2;
       const p = ((tick % 2500) - 1200) / 60;           // swing centred 1.2 s into each 2.5 s
       const bump = Math.exp(-p * p);
+      const dir = [1, 0, -1][Math.floor(tick / 2500) % 3];  // gx at the peak: left, straight, right in turn
       const noise = (): number => (Math.random() - 0.5) * 0.02;
       handleLine({ kind: 'sample', tick, v: [
         -0.1 + 3.5 * bump * Math.sign(p) + noise(), 0.05 + 1.2 * bump + noise(), 1 - 2.5 * bump + noise(),
-        150 * bump * p + 300 * noise(), -400 * bump + 300 * noise(), 1500 * bump + 300 * noise(),
+        150 * bump * p + 400 * dir * bump + 300 * noise(), -400 * bump + 300 * noise(), 1500 * bump + 300 * noise(),
       ] });
-      if (tick % 2500 === 1200) handleLine({ kind: 'swing', tick, peakDps: 1500, durationMs: 130 });
+      if (tick % 2500 === 1200) {
+        handleLine({ kind: 'swing', tick, peakDps: 1494, durationMs: 130, peakG: 3.99, aimDps: 400 * dir });
+      }
     }
   }, 20);
 }
@@ -334,18 +346,23 @@ if (new URLSearchParams(location.search).has('demo')) {
 function frame(): void {
   const [t0, t1] = viewRange();
   if (t1 !== null) {
-    const gyroLines: HLine[] = [];
-    if (config) {
-      // The firmware's swing-start threshold, on the axis it watches
-      const color = AXIS_COLORS[config.swingAxis];
-      const v = config.swingStartDps * config.swingSign;
-      gyroLines.push({ value: v, color, label: `swing start (${CHANNEL_NAMES[3 + config.swingAxis]})` });
-    }
+    // The game's aim deadband on gx: above it the shot goes left, below it right
+    const gyroLines: HLine[] = [
+      { value: AIM_DEADBAND_DPS, color: AXIS_COLORS[0], label: 'gx: aim left' },
+      { value: -AIM_DEADBAND_DPS, color: AXIS_COLORS[0], label: 'gx: aim right' },
+    ];
+    // The firmware's swing thresholds, on |a|
+    const accelLines: HLine[] = config
+      ? [
+          { value: config.startG, color: MAG_COLOR, label: '|a| swing start' },
+          { value: config.endG, color: MAG_COLOR, label: '|a| swing end', labelBelow: true },
+        ]
+      : [];
     if (settings.trigger) {
       gyroLines.push({ value: settings.triggerDps, color: TRIGGER_COLOR }, { value: -settings.triggerDps, color: TRIGGER_COLOR });
     }
     gyroChart.draw({ trace, t0, t1, range: settings.gyroRange, hlines: gyroLines, stepMs });
-    accelChart.draw({ trace, t0, t1, range: settings.accelRange, hlines: [], stepMs });
+    accelChart.draw({ trace, t0, t1, range: settings.accelRange, hlines: accelLines, stepMs });
     updateReadout(t0, t1);
   } else {
     gyroChart.draw({ trace, t0: 0, t1: settings.windowMs, range: settings.gyroRange, hlines: [], stepMs });

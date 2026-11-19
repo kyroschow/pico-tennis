@@ -23,15 +23,16 @@ import argparse
 import struct
 import time
 
-PROTO_VERSION = 1
+PROTO_VERSION = 2
 MSG_REMOTE_PKT, MSG_PONG, MSG_LOG = 0x01, 0x02, 0x03
 MSG_PING, MSG_HAPTIC = 0x81, 0x82
 PKT_NAMES = {1: "heartbeat", 2: "swing", 3: "button", 10: "haptic"}
 
 # web_remote_pkt_t: console_ms, then tennis_pkt_t (magic, type, player, seq,
-# remote_ms, peak_dps, duration_ms, pitch_cdeg, roll_cdeg), little-endian
-REMOTE_PKT = struct.Struct("<IBBBBIhHhh")
-assert REMOTE_PKT.size == 20
+# remote_ms, peak_dps, duration_ms, pitch_cdeg, roll_cdeg, aim_dps, peak_mg),
+# little-endian
+REMOTE_PKT = struct.Struct("<IBBBBIhHhhhH")
+assert REMOTE_PKT.size == 24
 
 
 def crc16(data: bytes) -> int:
@@ -141,11 +142,11 @@ def main():
 def handle(port, msg_type, payload, now_ms, haptic_on_swing):
     if msg_type == MSG_REMOTE_PKT and len(payload) == REMOTE_PKT.size:
         (console_ms, magic, ptype, player, seq, remote_ms,
-         peak_dps, duration_ms, pitch_cdeg, roll_cdeg) = REMOTE_PKT.unpack(payload)
+         peak_dps, duration_ms, pitch_cdeg, roll_cdeg, aim_dps, peak_mg) = REMOTE_PKT.unpack(payload)
         name = PKT_NAMES.get(ptype, f"type {ptype}")
         line = f"[{console_ms:>9} ms] P{player} {name:<9} seq {seq:>3}"
         if ptype == 2:
-            line += f"  peak {peak_dps:+5d} dps  {duration_ms} ms"
+            line += f"  {peak_dps:5d} dps ({peak_mg / 1000:.2f} g)  gyro X {aim_dps:+5d}  {duration_ms} ms"
         line += f"  pitch {pitch_cdeg / 100:+7.2f}  roll {roll_cdeg / 100:+7.2f}"
         print(line)
         if ptype == 2 and haptic_on_swing:

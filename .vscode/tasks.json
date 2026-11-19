@@ -39,6 +39,50 @@
             "windows": { "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe" }
         },
         {
+            // The console is a Pico 2 W built in a nested build (firmware/CMakeLists.txt),
+            // so it isn't a launch target: these tasks build and load it by path.
+            "label": "Compile Console (Pico 2 W)",
+            "type": "cmake",
+            "command": "build",
+            "targets": ["tennis_console"],
+            "presentation": { "reveal": "silent", "panel": "shared", "clear": true, "showReuseMessage": false },
+            "problemMatcher": "$gcc"
+        },
+        {
+            // Load the console over USB (picotool reboots it into BOOTSEL itself)
+            "label": "Run Console (Pico 2 W)",
+            "type": "process",
+            "command": "${env:HOME}/.pico-sdk/picotool/2.3.0/picotool/picotool",
+            "args": ["load", "${workspaceFolder}/build/firmware/tennis_console.elf", "-fx"],
+            "dependsOn": "Compile Console (Pico 2 W)",
+            "presentation": { "reveal": "always", "panel": "shared", "clear": true, "showReuseMessage": false },
+            "problemMatcher": [],
+            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/picotool/2.3.0/picotool/picotool.exe" }
+        },
+        {
+            // Program the console over SWD with the Debug Probe
+            "label": "Flash Console (Pico 2 W)",
+            "type": "process",
+            "command": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
+            "args": [
+                "-s", "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
+                "-f", "interface/cmsis-dap.cfg",
+                "-f", "target/rp2350.cfg",
+                "-c", "adapter speed 5000; program \"${workspaceFolder}/build/firmware/tennis_console.elf\" verify reset exit"
+            ],
+            "dependsOn": "Compile Console (Pico 2 W)",
+            "problemMatcher": [],
+            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe" }
+        },
+        {
+            // The C game's tests, on the laptop (no board needed)
+            "label": "Game tests (C, laptop)",
+            "type": "shell",
+            "command": "firmware/test/run.sh",
+            "group": "test",
+            "problemMatcher": "$gcc"
+        },
+        {
             "label": "Rescue Reset",
             "type": "process",
             "command": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
@@ -69,22 +113,6 @@
             "options": { "cwd": "${workspaceFolder}/web" },
             "group": "test",
             "problemMatcher": []
-        },
-        {
-            // Prints the console's USB messages and pings it (needs: python3 -m pip install pyserial).
-            // Close the web page first; only one program can hold the port.
-            "label": "Serial dump (console USB)",
-            "type": "shell",
-            "command": "python3 tools/serial_dump.py ${input:consolePort} --haptic-on-swing",
-            "problemMatcher": []
-        }
-    ],
-    "inputs": [
-        {
-            "id": "consolePort",
-            "type": "promptString",
-            "description": "Console USB serial port (ls /dev/cu.usbmodem*)",
-            "default": "/dev/cu.usbmodem1301"
         }
     ]
 }

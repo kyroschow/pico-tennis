@@ -4,44 +4,48 @@ ECE 5730 final project: two-player motion-controlled tennis.
 
 - **Remotes** (Pico W + MPU6050 + serve button + haptic motor) detect swings
   and send them over WiFi.
-- The **console** (Pico W) runs the access point the remotes join and forwards
-  their packets over USB serial.
-- A **web page** (Chrome or Edge, Web Serial) runs the game, renders it with
-  Three.js, and sends haptic buzzes back.
+- The **console** (Pico 2 W) runs the access point the remotes join, plays the
+  game, draws it on a VGA monitor, plays sound through a DAC, and buzzes the
+  remote that hits the ball.
 
 ```
-remotes --WiFi/UDP--> console --USB serial (COBS + CRC)--> web page (game, Three.js)
-        <--haptics---         <--HAPTIC / PING-----------
+remotes (Pico W) --WiFi/UDP: swings, serve, heartbeats--> console (Pico 2 W) --> VGA + speaker
+                 <--------------- haptic buzz -----------
 ```
 
 | Directory | What's there |
 |---|---|
-| [`firmware/`](firmware/README.md) | Pico W firmware: `tennis_console`, `tennis_remote_p1`, `tennis_remote_p2` |
-| [`web/`](web/README.md) | The web app: Web Serial link, game simulation, Three.js scene |
-| `tools/serial_dump.py` | Talks to the console over USB without the web app |
-| [`docs/PLAN.md`](docs/PLAN.md) | Design, protocol spec, status, and the plan |
+| [`firmware/`](firmware/README.md) | `tennis_console` (Pico 2 W), `tennis_remote_p1` / `tennis_remote_p2` (Pico W), the game in C (`game/`) and its laptop tests (`test/`) |
+| [`web/`](web/README.md) | The web version of the game (on hold), and the IMU dashboard (`imu.html`) for tuning the remotes |
+| `tools/` | `serial_dump.py` (the old USB-bridge console), `sim_trace.ts` (checks the C game against the TypeScript one) |
+| [`docs/PLAN.md`](docs/PLAN.md) | Design, status, and the plan |
 
 ## Quick start
 
 **Firmware** (VS Code with the Raspberry Pi Pico extension, SDK 2.3.0 under `~/.pico-sdk`):
 
-1. Open this folder. CMake Tools configures `build/` for `PICO_BOARD=pico_w`.
-2. Pick a target in the CMake status bar (`tennis_console`, `tennis_remote_p1`, or
-   `tennis_remote_p2`) and press **F7** to build.
-3. Put the board in BOOTSEL (double-tap reset) and run the **Run Project** task, which
-   loads the image with picotool. With the Debug Probe, use **Flash** or debug with F5.
+1. Open this folder. CMake Tools configures `build/` for `PICO_BOARD=pico_w` (the
+   remotes). The console builds inside it, in `build/console-pico2w/`, for
+   `pico2_w`.
+2. **Remotes:** pick `tennis_remote_p1` or `tennis_remote_p2` in the CMake status
+   bar, press **F7**, and run the **Run Project** task. The board must be in BOOTSEL
+   (double-tap reset) unless it's running our firmware already.
+3. **Console:** run the **Run Console (Pico 2 W)** task, or **Flash Console** with
+   the Debug Probe. Debug it with the **Console Debug (Pico 2 W)** launch config.
 
 From a terminal:
 
 ```
-cmake -B build -G Ninja && cmake --build build
-picotool load -x build/firmware/tennis_console.uf2
+cmake -B build -G Ninja && cmake --build build     # all three
+picotool load -fx build/firmware/tennis_console.elf
+firmware/test/run.sh                               # the game's tests, on the laptop
 ```
 
-Every board is a **Pico W (RP2040)**. A Pico 2 image copied onto a Pico W reports
-100% and then sits in BOOTSEL, because the RP2040 ignores it.
+The remotes are **Pico W (RP2040)** and the console is a **Pico 2 W (RP2350)**.
+An image for the wrong chip copies to 100% and then sits in BOOTSEL.
 
-**Web app** (Node via fnm):
+**Web app** (on hold; Node via fnm). The IMU dashboard, `imu.html`, is still
+how the remotes' swing detector gets tuned:
 
 ```
 cd web
@@ -52,8 +56,6 @@ npm test
 
 Or run the **Web: dev server** and **Web: test** tasks.
 
-**Without the web app:** `python3 tools/serial_dump.py /dev/cu.usbmodemXXXX --haptic-on-swing`
-(needs `pip install pyserial`) prints every remote packet and pings the console.
 
 ## Conventions
 
@@ -61,11 +63,15 @@ Or run the **Web: dev server** and **Web: test** tasks.
   LABELLING" block in each file's header, and `BEGIN/END AI-GENERATED CODE` banners
   around generated regions. Code copied from Hunter Adams', Bruce Land's, or
   pico-examples demos stays outside the banners, with its origin in the header.
-- The USB protocol is defined twice: `firmware/common/web_proto.h` (C) and
+- The game is defined twice: `web/src/game/` (TypeScript) and `firmware/game/`
+  (its C port, which the console runs). Change both together, and rerun
+  `firmware/test/run.sh trace` against `tools/sim_trace.ts` (see `docs/PLAN.md`,
+  "Testing without the boards").
+- The USB protocol (for the web version) is defined twice: `firmware/common/web_proto.h` (C) and
   `web/src/protocol.ts` (TypeScript). Change both in one commit, and bump
   `WEB_PROTO_VERSION` / `PROTO_VERSION` when a layout changes. Shared test vectors
   are in `docs/PLAN.md` and `web/test/protocol.test.ts`.
 - This project started in the `Hunter-Adams-RP2040-Demos` repo
-  (`Labs/Final_Tennis`, branch `final-tennis`). That repo's history has the original
-  VGA console, and its `final-tennis-rp2350-standalone` branch has a single-board
-  Pico 2 test build. Neither is part of this repo.
+  (`Labs/Final_Tennis`, branch `final-tennis`). The console's `VGA/` driver and
+  `sound.c` come from there. Its `final-tennis-rp2350-standalone` branch has
+  Patrick's single-board Pico 2 test build.

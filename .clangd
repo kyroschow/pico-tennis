@@ -1,0 +1,3 @@
+CompileFlags:
+  # Both builds (remotes and the Pico 2 W console), merged by the tennis_console target
+  CompilationDatabase: build/merged

@@ -3,13 +3,13 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  COURT_L, DT, FLIGHT_FAST_S, MAX_BACK_M, FLIGHT_SLOW_S, HALF_W_SINGLES, HIT_LINE_Y, NET_H_CENTER, NET_Y,
+  AIM_DEADBAND_DPS, COURT_L, DT, FLIGHT_FAST_S, HIT_ANGLE_DEG, MAX_BACK_M, FLIGHT_SLOW_S, HALF_W_SINGLES, HIT_LINE_Y, NET_H_CENTER, NET_Y,
   PLAYER_ACCEL, PLAYER_SPEED, RECOVER_SPEED, RETURN_DEPTH_M,
   REACH_MARGIN_S, REACTION_MS, MAX_VOLLEY_H, MIN_VOLLEY_H, VOLLEY_NET_DIST_M, VOLLEY_READY_M,
 } from '../src/game/constants';
 import {
-  behindBaseline, launchVelocity, moveToward, netClearingFlightTime, planContact, planVolley, predictPath,
-  reachTimeS, shotLanding, zoneY,
+  aimSide, behindBaseline, facing, launchVelocity, moveToward, netClearingFlightTime, planContact, planVolley,
+  predictPath, reachTimeS, shotLanding, swingAimX, zoneY,
 } from '../src/game/movement';
 import { TennisSim, type GameEvent } from '../src/game/sim';
 
@@ -418,5 +418,27 @@ describe('volleys', () => {
       expect(winner).toBe(1);
     }
     expect(tested).toBeGreaterThan(0);
+  });
+});
+
+describe('swing aim (gyro X at the peak acceleration)', () => {
+  it('reads left, right or straight, with a deadband', () => {
+    expect(aimSide(500)).toBe(-1);
+    expect(aimSide(-500)).toBe(1);
+    expect(aimSide(AIM_DEADBAND_DPS)).toBe(0);
+    expect(aimSide(-AIM_DEADBAND_DPS)).toBe(0);
+    expect(aimSide(0)).toBe(0);
+  });
+
+  it(`aims straight, or ${HIT_ANGLE_DEG} degrees to the player's own left or right`, () => {
+    for (const p of [0, 1]) {
+      const from = { x: 0.5, y: HIT_LINE_Y[p] };
+      const length = Math.abs(shotLanding(p, 0.5, 0).y - from.y);
+      const lateral = Math.tan((HIT_ANGLE_DEG * Math.PI) / 180) * length;
+      expect(swingAimX(p, from, 0.5, 50)).toBe(0.5);
+      // The player's right is +x for player 0 and -x for player 1
+      expect(swingAimX(p, from, 0.5, -400)).toBeCloseTo(0.5 + facing(p) * lateral, 9);
+      expect(swingAimX(p, from, 0.5, 400)).toBeCloseTo(0.5 - facing(p) * lateral, 9);
+    }
   });
 });

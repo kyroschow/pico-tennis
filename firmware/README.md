@@ -1,35 +1,57 @@
 # Firmware
 
-Three Pico W (RP2040) boards. The two handheld **remotes** (MPU6050 + serve
-button + haptic motor) send swings over WiFi (UDP) to the **console**. The
-console is a WiFi-to-USB bridge: it forwards every remote packet over USB serial
-to the web page (`../web`) and relays the page's haptic commands back.
+Two handheld **remotes** (Pico W, RP2040: MPU6050 + serve button + haptic motor)
+send swings over WiFi (UDP) to the **console** (Pico 2 W, RP2350). The console
+is the access point, runs the game (`game/`, a C port of the web app's game),
+draws it on VGA, plays sound through a DAC, and buzzes the hitter's remote.
 
 ## Targets
 
 | Target | Flash to | Source |
 |---|---|---|
-| `tennis_console` | the console Pico W, plugged into the laptop by USB | `console/` |
+| `tennis_console` | the console **Pico 2 W** (VGA, DAC) | `console/`, `game/` |
 | `tennis_remote_p1` | player 1's remote (near side) | `remote/`, `PLAYER_ID=1` |
 | `tennis_remote_p2` | player 2's remote (far side) | `remote/`, `PLAYER_ID=2` |
 
-Build from the repo root: `cmake -B build -G Ninja && cmake --build build`. The
-images are `build/firmware/<target>.uf2`. In VS Code, pick the target in the CMake
-status bar, press **F7**, and run the **Run Project** task.
+Build from the repo root: `cmake -B build -G Ninja && cmake --build build`. That
+builds all three. The images are `build/firmware/<target>.uf2/.elf`.
+
+**One build, two boards.** The SDK sets the board per build directory.
+- `build/` is `pico_w`, for the remotes.
+- The console builds in a nested `pico2_w` build, `build/console-pico2w/`, started
+  by the `tennis_console` target through `ExternalProject`. Its images are copied
+  next to the remotes'.
+
+In VS Code:
+- **Remotes:** pick the remote in the CMake status bar, press **F7**, and run the
+  **Run Project** task.
+- **Console:** use the **Run Console (Pico 2 W)** / **Flash Console (Pico 2 W)**
+  tasks, or the **Console Debug (Pico 2 W)** launch config. The console isn't a
+  CMake launch target, so **Run Project** can't load it.
+
+**Tests on the laptop:** `test/run.sh`.
+- With no arguments it runs the game tests.
+- `test/run.sh preview <dir>` writes console frames as images, drawn by the real
+  `render.c` and VGA driver.
+- `test/run.sh trace` checks the C game against the TypeScript one; see
+  `docs/PLAN.md`, "Testing without the boards".
 
 ## Layout and where the code came from
 
 ```
-common/   tennis_net.h          SSID/password, UDP port, the 16-byte remote packet
-          web_proto.h           console <-> page messages (mirrored by web/src/protocol.ts)
-          cobs.c/.h             COBS framing + CRC-16 for the USB link
+common/   tennis_net.h          SSID/password, UDP port, the 20-byte remote packet
+          web_proto.h, cobs.c/.h  the web version's USB link (unused by the console now)
           lwipopts*.h           lwIP options, from the WiFi/UDP demo
           pt_cornell_rp2040_v1_4.h  protothreads (Bruce Land)
-console/  console.c             access point, UDP from remotes, USB link to the page
-          tusb_config.h         TinyUSB: one CDC (USB serial) interface
-          usb_descriptors.c     adapted from the SDK's stdio_usb descriptors
+game/     physics, movement, sim, pose   the game in plain C: a port of web/src/game and web/src/pose.ts
+console/  console.c             access point, UDP from remotes, game loop (core 1), haptics
+          render.c              VGA drawing: camera, court, net, players, rackets, ball, HUD
+          sound.c/.h            DDS sound effects, from the Lab 1 DDS + MCP4822 code
+          VGA/                  VGA_Graphics driver (vga16_graphics_v3, RP2350 double-buffered), unchanged
           dhcpserver/           pico-examples access_point (tag sdk-2.3.0), unchanged
-remote/   remote.c              IMU, complementary filter, swing detection, UDP send
+test/     game_test.c, run.sh   laptop tests of game/; render_preview.c draws frames; host_vga/ stand-in SDK headers
+cmake/    merge_compile_commands.cmake  one compile database for both builds, for the editor
+remote/   remote.c              IMU, complementary filter, swing detection, IMU power cycle, UDP send
           mpu6050.c/.h          Sensors/MPU6050_IMU_Demo, ranges raised to 2000 deg/s, 16 g
           connect.h             WiFi/UDP join helper, retries and disables power save
 ```
@@ -41,16 +63,29 @@ and what is new.
 
 ## Pins
 
-**Console:** the USB cable to the laptop is the only required connection. Debug
-output is on UART0 TX GP0 (and RX GP1) at 115200 baud: connect GP0 to the Debug
-Probe's UART RX, plus GND.
+**Console (Pico 2 W)**
+
+| Function | GPIO |
+|---|---|
+| VGA Hsync / Vsync | 16 / 17 |
+| VGA Green lo (470 Ω) / Green hi (330 Ω) / Blue (330 Ω) / Red (330 Ω) | 18 / 19 / 20 / 21 |
+| DAC (MCP4822) CS / SCK / SDI on SPI0 (GP4 is SPI0 RX, claimed but unused) | 5 / 6 / 7 |
+| Sound ISR timing (scope) | 2 |
+| Frame timing (scope): high while the game steps and draws a frame | 3 |
+| UART0 TX / RX, 115200 baud (debug printout, also on USB) | 0 / 1 |
+
+Once a second, the console prints:
+- the stations on the access point;
+- each player's input (remote or auto);
+- packet sequence gaps and drops;
+- frames per second, the slowest frame in µs, and `overruns` (frames over 16.7 ms).
 
 **Remote**
 
 | Function | GPIO |
 |---|---|
 | MPU6050 SDA / SCL (I2C0) | 8 / 9 |
-| MPU6050 VCC / GND | 3V3 (OUT) / GND |
+| MPU6050 VCC / GND | 10 / GND (GP10 powers the IMU, so the serve button can power-cycle it) |
 | Serve button to GND (internal pull-up) | 15 |
 | Haptic motor driver input | 14 |
 | IMU ISR timing (scope) | 2 |
@@ -62,19 +97,18 @@ Probe's UART RX, plus GND.
   (`TENNIS_SSID`, address `TENNIS_AP_IP` in `CMakeLists.txt`) and runs a DHCP
   server. Remotes join as stations and send to their gateway. A remote sends a
   packet for each swing and each button press, plus a heartbeat every 500 ms.
-- **Console → page (USB).** Each remote packet is forwarded as soon as it arrives,
-  with the console's arrival time. Messages are COBS-framed binary structs with a
-  version byte and a CRC (`common/web_proto.h`). The console sends only while a
-  page has the port open, which it detects through DTR.
-- **Page → console → remote.** `HAPTIC` commands are relayed to that remote as
-  `PKT_HAPTIC`. `PING` is answered with `PONG`, which the page uses for the
-  round-trip time.
-- **Console threads.** Everything runs on core 0:
-  - The lwIP background IRQ copies UDP packets into a ring.
-  - `protothread_remote_rx` forwards them.
-  - `protothread_page_link` runs `tud_task()` and handles the page's messages.
+- **Console, core 0.** WiFi and lwIP (the background IRQ copies UDP packets into
+  a ring). `protothread_net` turns swings and button presses into a queue for core
+  1, and sends `PKT_HAPTIC` when core 1 asks. The DAC sound ISR (timer alarm 0)
+  also runs here.
+- **Console, core 1.** Once per VGA frame (`protothread_frame`):
+  1. Apply the queued input.
+  2. Step the game (`game/sim.c`) by the time that passed, in fixed 1/60 s steps.
+  3. Turn game events into sounds and haptic requests.
+  4. Draw the frame (`render.c`).
 
-  TinyUSB isn't thread-safe, so all USB calls stay in these protothreads.
+  A player whose remote hasn't been heard from for `REMOTE_TIMEOUT_MS` (2 s) is
+  played by the auto-player.
 - **Remote.** Core 1 reads the IMU at 1 kHz (PWM-wrap interrupt, as in the IMU
   demo) and runs the filter and the swing detector. Between interrupts it serves
   the IMU dashboard (below). Core 0 runs WiFi. Swings cross between the cores
@@ -96,13 +130,18 @@ VGA plots: gyro on top, accel below, x/y/z in white/red/green.
   Use 0 to see the raw readings.
 - **Catching a swing.** With **Freeze on swing** on, the plot stops shortly
   after any gyro axis passes the threshold, with the swing in view. Then use
-  ←/→ to step through, **Save CSV** to keep it, and Space to resume. Yellow
-  lines mark where the firmware's swing detector fired. The side panel names the
-  gyro axis and sign with the largest rotation, to compare with `SWING_AXIS` and
-  `SWING_SIGN`.
+  ←/→ to step through, **Save CSV** to keep it, and Space to resume.
+- **What the swing detector sees.** The accel plot adds the total acceleration
+  |a| in pink, with the detector's start and end thresholds (`ACCEL_START_G`,
+  `ACCEL_END_G`). The gyro plot marks the game's aim deadband on gx (±100 °/s).
+  Yellow lines mark where the detector fired. Each one is labelled with the peak
+  |a|, the strength sent to the game, gx at the peak, and the direction the game
+  will hit (left, straight or right). The side panel repeats this for the newest
+  swing in view.
 - **Wire format** (`remote.c`, "IMU dashboard"; `web/src/imu/lines.ts`):
-  `$I,tick,ax,ay,az,gx,gy,gz` with accel in mg and gyro in 0.1 °/s, `$S` swing
-  marks, and a `$C` settings line every second. Lines without a `$` are the
+  `$I,tick,ax,ay,az,gx,gy,gz` with accel in mg and gyro in 0.1 °/s,
+  `$S,tick,strength,duration,peak_mg,gyro_x` swing marks, and a `$C` settings
+  line every second. Lines without a `$` are the
   remote's usual `printf` output, and the page shows them as a log. The data
   lines go to the USB driver only, since the UART at 115200 baud can't carry
   them.
@@ -138,8 +177,9 @@ Work from the WiFi link inward:
    - `network not found` means the console's access point isn't up or the SSIDs
      differ. Both boards must be built from the same `tennis_net.h`.
    - `bad password` means the passwords differ.
-   - `IMU NOT RESPONDING` means check SDA (GP8), SCL (GP9), 3V3, and GND.
-     WiFi and heartbeats still work without the IMU.
+   - `IMU NOT RESPONDING` means check SDA (GP8), SCL (GP9), VCC (GP10), and GND.
+     WiFi and heartbeats still work without the IMU. Pressing the serve button
+     power-cycles the IMU and tries again (`IMU power-cycled: ready`).
 3. **What does the console say?** Each change in the access point's station list
    is printed on the UART and sent to the page as a `LOG`. The page shows it as
    `console: N station(s) on PicoTennis <MACs>`.
@@ -150,8 +190,11 @@ Work from the WiFi link inward:
 
 ## First things to tune
 
-- `remote.c`: `SWING_AXIS`/`SWING_SIGN` once the board is in the handle, and the
-  `SWING_*_DPS` thresholds. Use the IMU dashboard (above) while swinging.
+- `remote.c`: the swing detector's `ACCEL_START_G`, `ACCEL_END_G` and
+  `ACCEL_FAST_G` (full power), from Patrick's tests. In the web app,
+  `AIM_DEADBAND_DPS` and `HIT_ANGLE_DEG` (`web/src/game/constants.ts`). Check that
+  a twist to the player's left reads positive gx once the board is in the
+  handle. Use the IMU dashboard (above) while swinging.
 - `remote.c`: measure the IMU ISR on GPIO 2. The RP2040 has no FPU, so its
   floats run in software.
 - `tennis_net.h`: the SSID and password, so you don't collide with other groups.

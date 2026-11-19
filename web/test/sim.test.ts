@@ -48,10 +48,25 @@ describe('TennisSim', () => {
     expect(sim.ballPastLine(1)).toBeGreaterThan(-0.5);
     sim.onSwing(1, 1200);
     const events = sim.takeEvents();
-    expect(events).toContainEqual({ type: 'swing', player: 1, peakDps: 1200 });
+    expect(events).toContainEqual({ type: 'swing', player: 1, peakDps: 1200, aimDps: 0 });
     expect(events).toContainEqual({ type: 'hit', player: 1 });
     expect(sim.lastHitter).toBe(1);
     expect(sim.vel.y).toBeLessThan(0); // heading back toward player 1
+  });
+
+  it("aims with the remote's gyro X: the receiver's left, straight, or right", () => {
+    const vx: Record<string, number> = {};
+    for (const [name, aimDps] of [['left', 500], ['straight', 0], ['right', -500]] as const) {
+      const sim = new TennisSim((p) => p === 1, fixedRandom);
+      run(sim, 60 * 6, () => sim.state === GameState.Rally && sim.lastHitter === 0 && sim.ballPastLine(1) > -0.5);
+      sim.onSwing(1, 1200, aimDps);
+      expect(sim.lastHitter).toBe(1);
+      vx[name] = sim.vel.x;
+    }
+    // Player 1 faces -y, so their left is +x; straight keeps the ball's x
+    expect(vx.straight).toBeCloseTo(0, 6);
+    expect(vx.left).toBeGreaterThan(1);
+    expect(vx.right).toBeLessThan(-1);
   });
 
   it('ignores a swing while the ball is still far away', () => {
@@ -60,7 +75,7 @@ describe('TennisSim', () => {
     expect(sim.state).toBe(GameState.Rally);
     sim.onSwing(1, 1200);
     const events = sim.takeEvents();
-    expect(events).toEqual([{ type: 'swing', player: 1, peakDps: 1200 }]);
+    expect(events).toEqual([{ type: 'swing', player: 1, peakDps: 1200, aimDps: 0 }]);
     expect(sim.lastHitter).toBe(0);
   });
 

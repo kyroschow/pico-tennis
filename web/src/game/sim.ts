@@ -9,14 +9,15 @@
 // the same at any display refresh rate and can be tested in Node.
 
 import {
-  AIM_SPREAD_M, AUTO_SERVE_MS, CHEER_DELAY_MS, COURT_L, DT, FLIGHT_FAST_S, FLIGHT_SLOW_S, HALF_W_SINGLES,
+  AUTO_SERVE_MS, CHEER_DELAY_MS, COURT_L, DT, FLIGHT_FAST_S, FLIGHT_SLOW_S, HALF_W_SINGLES,
   HIT_LINE_Y, HIT_ZONE_M, NET_Y, PLAYER_ACCEL, PLAYER_SPEED, POINT_PAUSE_MS, REACTION_MS, RECOVER_ACCEL,
   RECOVER_SPEED, SERVE_FLIGHT_S, SERVE_TARGET_X,
   SERVICE_D, SPLIT_STEP_MS, SWING_FAST_DPS, SWING_SLOW_DPS, VOLLEY_HIT_ZONE_M, VOLLEY_PACE,
 } from './constants';
 import {
   facing, launchVelocity, moveToward, netClearingFlightTime, planContact, planGroundstroke, predictPath,
-  recoveryPosition, restPoint, returnSpot, serveSpot, shotLanding, type ContactPlan, type Mover, type Point2,
+  recoveryPosition, restPoint, returnSpot, serveSpot, shotLanding, swingAimX, type ContactPlan, type Mover,
+  type Point2,
 } from './movement';
 import { stepBall, type Vec3 } from './physics';
 
@@ -26,7 +27,7 @@ export const GameState = { ServeWait: 0, Rally: 1, PointOver: 2 } as const;
 export type GameState = (typeof GameState)[keyof typeof GameState];
 
 export type GameEvent =
-  | { type: 'swing'; player: number; peakDps: number }  // every swing, hit or miss
+  | { type: 'swing'; player: number; peakDps: number; aimDps: number }  // every swing, hit or miss
   | { type: 'hit'; player: number }
   | { type: 'serve'; player: number }
   | { type: 'bounce'; loud: boolean }
@@ -157,9 +158,12 @@ export class TennisSim {
     return facing(p) * (line - this.ball.y);
   }
 
-  /** A swing from player p's remote (peakDps: + forehand, - backhand). */
-  onSwing(p: number, peakDps: number): void {
-    this.emit({ type: 'swing', player: p, peakDps });
+  /**
+   * A swing from player p's remote. peakDps is its strength (300..1500, from
+   * the peak acceleration), aimDps gyro X at that peak: + left, - right.
+   */
+  onSwing(p: number, peakDps: number, aimDps = 0): void {
+    this.emit({ type: 'swing', player: p, peakDps, aimDps });
     if (this.state === GameState.ServeWait && p === this.server) {
       this.serve(p);
       return;
@@ -174,12 +178,9 @@ export class TennisSim {
     const past = this.ballPastLine(p);
     if (past < -zone || past > zone) return; // missed the window
 
-    // early is +1 at the front of the window, -1 at the back
-    const early = -past / zone;
+    // Strength sets depth and pace; the remote's twist (gyro X) the direction
     const speed = clamp((Math.abs(peakDps) - SWING_SLOW_DPS) / (SWING_FAST_DPS - SWING_SLOW_DPS), 0, 1);
-    // Forehand and backhand pull the ball opposite ways
-    const aim = early * AIM_SPREAD_M * (peakDps >= 0 ? 1 : -1);
-    this.hitTowardOpponent(p, speed, aim, plan.volley ? VOLLEY_PACE : 1);
+    this.hitTowardOpponent(p, speed, swingAimX(p, this.ball, speed, aimDps), plan.volley ? VOLLEY_PACE : 1);
   }
 
   /** The serve button on player p's remote. */

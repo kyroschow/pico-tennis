@@ -5,9 +5,9 @@
 // to the end of the line.
 //
 //   $I,<tick>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>   accel in mg, gyro in 0.1 deg/s; tick = 1 ms
-//   $S,<tick>,<peak dps>,<duration ms>        swing detector fired; tick of the peak
-//   $C,<player>,<rate Hz>,<lpf shift>,<gyro FS>,<accel FS>,<swing axis>,<swing sign>,
-//      <start dps>,<end dps>,<dropped>
+//   $S,<tick>,<strength dps>,<duration ms>,<peak mg>,<gyro X dps>
+//                                             swing detector fired; tick of the peak |a|
+//   $C,<player>,<rate Hz>,<lpf shift>,<gyro FS>,<accel FS>,<start mg>,<end mg>,<fast mg>,<dropped>
 
 export interface Sample {
   kind: 'sample';
@@ -19,8 +19,10 @@ export interface Sample {
 export interface SwingMark {
   kind: 'swing';
   tick: number;
-  peakDps: number;
+  peakDps: number;     // strength, on the game's 300..1500 deg/s scale
   durationMs: number;
+  peakG: number;       // peak |a|
+  aimDps: number;      // gyro X at the peak: + left, - right
 }
 
 export interface RemoteConfig {
@@ -30,10 +32,10 @@ export interface RemoteConfig {
   lpfShift: number;
   gyroFsDps: number;
   accelFsG: number;
-  swingAxis: number;     // 0..2 = gx, gy, gz
-  swingSign: number;
-  swingStartDps: number;
-  swingEndDps: number;
+  // Swing detector thresholds on |a|, in g
+  startG: number;
+  endG: number;
+  fastG: number;
   dropped: number;
 }
 
@@ -64,16 +66,16 @@ function parseRecord(rec: string): DashLine {
       };
     }
     case '$S': {
-      const n = ints(rest, 3);
+      const n = ints(rest, 5);
       if (!n) break;
-      return { kind: 'swing', tick: n[0], peakDps: n[1], durationMs: n[2] };
+      return { kind: 'swing', tick: n[0], peakDps: n[1], durationMs: n[2], peakG: n[3] / 1000, aimDps: n[4] };
     }
     case '$C': {
-      const n = ints(rest, 10);
+      const n = ints(rest, 9);
       if (!n) break;
       return {
         kind: 'config', player: n[0], rateHz: n[1], lpfShift: n[2], gyroFsDps: n[3], accelFsG: n[4],
-        swingAxis: n[5], swingSign: n[6], swingStartDps: n[7], swingEndDps: n[8], dropped: n[9],
+        startG: n[5] / 1000, endG: n[6] / 1000, fastG: n[7] / 1000, dropped: n[8],
       };
     }
   }

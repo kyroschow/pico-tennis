@@ -9,7 +9,10 @@
 AI-GENERATED CODE LABELLING
 
 This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
-2026-10-31 while setting up the project skeleton.
+2026-10-31 while setting up the project skeleton. On 2026-11-19 Claude Code
+grew the packet to 20 bytes (aim_dps, peak_mg) for the accelerometer swing
+detector, and added the AP channel, the faster heartbeat, event resends and
+the heartbeat's diagnostic fields.
 */
 
 // ################## BEGIN AI-GENERATED CODE ##################
@@ -28,6 +31,12 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 // each remote listens on it for packets from the console (haptic feedback).
 #define TENNIS_UDP_PORT 4760
 
+// The access point's WiFi channel. The driver's default is 3, which overlaps
+// both 1 and 6, where campus WiFi and every other group's Pico (also on 3)
+// sit; a partly overlapping channel interferes worst, since radios on it
+// can't take turns. Use 1, 6 or 11, whichever is quietest in the room.
+#define TENNIS_AP_CHANNEL 11
+
 // Every packet starts with this byte so stray traffic on the port is ignored
 #define TENNIS_MAGIC 0x7E
 
@@ -40,12 +49,19 @@ enum tennis_pkt_type {
     PKT_HAPTIC    = 10 // buzz the motor for duration_ms
 };
 
-// Remotes send a heartbeat this often; the page (via the console) marks a remote
-// disconnected if it hears nothing for REMOTE_TIMEOUT_MS.
-#define HEARTBEAT_MS      500
+// Remotes send a heartbeat this often; the console marks a remote disconnected
+// (auto-player) if it hears nothing for REMOTE_TIMEOUT_MS. WiFi loses packets
+// in bursts, so heartbeats are frequent: the timeout takes 20 in a row lost.
+#define HEARTBEAT_MS      100
 #define REMOTE_TIMEOUT_MS 2000
 
-// Fixed 16-byte packet. Both ends are the same little-endian Cortex-M0+ built
+// Swing and button packets are sent EVENT_SENDS times, EVENT_RESEND_MS apart,
+// with the same seq; the console acts on the first copy and drops the rest.
+// One lost packet would otherwise be a swing that never happened.
+#define EVENT_SENDS       3
+#define EVENT_RESEND_MS   15
+
+// Fixed 20-byte packet. Both ends are the same little-endian Cortex-M0+ built
 // by the same compiler, so the struct is sent as raw bytes. Every field sits at
 // its natural alignment, so packing adds no unaligned accesses. The console
 // forwards it unchanged to the web page (web_proto.h).
@@ -55,13 +71,35 @@ typedef struct __attribute__((packed)) {
     uint8_t  player;       // 1 or 2
     uint8_t  seq;          // increments per packet, to spot drops
     uint32_t remote_ms;    // sender's clock (ms since boot) when the event happened
-    int16_t  peak_dps;     // SWING: peak rate on the swing axis, deg/s. Sign = forehand (+) / backhand (-)
+    int16_t  peak_dps;     // SWING: strength, the peak |accel| mapped onto 300..1500 deg/s
+                           // (remote.c, detect_swing), the scale the game expects
     uint16_t duration_ms;  // SWING: time above the start threshold. HAPTIC: buzz length
     int16_t  pitch_cdeg;   // orientation at the event, hundredths of a degree
     int16_t  roll_cdeg;
+    int16_t  aim_dps;      // SWING: gyro X at the peak |accel|, deg/s; + = left, - = right
+    uint16_t peak_mg;      // SWING: peak |accel|, milli-g
 } tennis_pkt_t;
 
-_Static_assert(sizeof(tennis_pkt_t) == 16, "tennis_pkt_t must stay 16 bytes");
+_Static_assert(sizeof(tennis_pkt_t) == 20, "tennis_pkt_t must stay 20 bytes");
+
+// A HEARTBEAT doesn't use the swing fields, so it carries the remote's link
+// diagnostics in them, for the console's log (a remote on battery has no
+// serial port to read):
+//   peak_dps    RSSI of the remote's link, dBm (0 = not known yet)
+//   duration_ms why the remote last started: TENNIS_RESET_* bits
+//   aim_dps     ms since the previous heartbeat (HEARTBEAT_MS unless the
+//               remote's core 0 was held up)
+//   peak_mg     sends that failed since boot (wraps)
+#define HB_RSSI(pkt)        ((pkt)->peak_dps)
+#define HB_RESET(pkt)       ((pkt)->duration_ms)
+#define HB_GAP_MS(pkt)      ((pkt)->aim_dps)
+#define HB_SEND_FAILS(pkt)  ((pkt)->peak_mg)
+
+#define TENNIS_RESET_POWER    0x01  // power-on, or a brownout (the supply dipped)
+#define TENNIS_RESET_RUN      0x02  // the RUN pin / reset button
+#define TENNIS_RESET_DEBUG    0x04  // debugger or picotool reset
+#define TENNIS_RESET_WATCHDOG 0x08  // watchdog (also how picotool -x starts a new image)
+#define TENNIS_RESET_BROWNOUT 0x10  // brownout detector (RP2350 only; RP2040 reports it as POWER)
 
 #endif
 // ################### END AI-GENERATED CODE ###################

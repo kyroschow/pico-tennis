@@ -1,6 +1,165 @@
-# Final project: Pico W remotes, a WiFi-to-USB console, and a browser game
+# Final project: Pico W remotes and a Pico 2 W console with VGA
 
-Decided 2026-11-12. All three boards are **Pico W (RP2040)**.
+Decided 2026-11-19. The **console is a Pico 2 W (RP2350)** and the two
+**remotes are Pico W (RP2040)**. The console runs the whole game natively again;
+the web UI is not used for now.
+
+- **Remotes (Pico W).** Detect swings with an MPU6050 (Patrick's |accel| detector,
+  gyro X for the direction) and send them over WiFi (UDP), with the serve button and
+  heartbeats. A hit buzzes the haptic motor. Unchanged by this switch.
+- **Console (Pico 2 W).**
+  - **Network:** runs the WiFi access point and DHCP, and receives the remotes'
+    20-byte UDP packets.
+  - **Game:** runs the game at 60 Hz. `firmware/game/` is a line-for-line C port
+    of the web app's `src/game/` and `src/pose.ts`: movement, contact planning,
+    volleys, and the racket stroke.
+  - **Graphics:** draws it on **VGA** (640×480, 16 colours, Hunter Adams'
+    double-buffered `vga16_graphics_v3`). The view, two-sphere players, racket and
+    HUD follow the web app's Three.js scene.
+  - **Sound and haptics:** plays DAC sound effects (Lab 1 DDS), and buzzes the
+    hitter's remote.
+- **Web app (`web/`).** On hold. It still builds and its tests still pass, and
+  `web/imu.html` (the IMU dashboard, over a remote's own USB) is still the tool for
+  tuning the swing detector.
+
+**Why the switch:** we now have a Pico 2 W for the console.
+- **Memory:** its 520 KB of SRAM fits VGA double-buffered (2 × 153.6 KB), which the
+  RP2040 couldn't, so the old "Why not VGA" reason is gone.
+- **FPU:** its Cortex-M33 FPU runs the ported float game without changes (see
+  [Native console](#native-console-pico-2-w)).
+- **Course fit:** the embedded work is back on the boards: VGA, sound, the game and
+  WiFi on the console, and the IMU on the remotes.
+
+The browser design below (2026-11-12) is kept as the record of how the game was
+developed, and as a fallback.
+
+## Native console (Pico 2 W)
+
+```
+ Remotes 1 and 2 (Pico W)          Console (Pico 2 W)
++-------------------------+      +-----------------------------------------------+
+| core 1: IMU 1 kHz ISR,  | UDP  | core 0: CYW43 AP + DHCP + lwIP (background)   |
+|   swing detector        | ---> |   protothread_net: rx ring -> input queue,    |
+| core 0: WiFi station,   |      |     haptic queue -> PKT_HAPTIC                |
+|   serve button,         | <--- |   protothread_status: once-a-second log       |
+|   haptic motor          | UDP  |   sound: DDS alarm ISR -> MCP4822 DAC         |
++-------------------------+      | core 1: once per VGA frame (protothread_frame)|
+                                 |   input queue -> sim_on_swing / sim_on_button |
+                                 |   sim_step() per 1/60 s elapsed (fixed DT)    |
+                                 |   events -> sound_play, haptic queue          |
+                                 |   render_frame() into the back buffer         |
+                                 +-----------------------------------------------+
+```
+
+- **Code:**
+  - `firmware/game/` (pure C, no SDK: physics, movement, sim, pose)
+  - `firmware/console/console.c` (network, threads, main)
+  - `render.c` (camera, court, net, players, racket, ball, HUD)
+  - `sound.c`, and `VGA/` (copied unchanged from the earlier Pico 2 W console)
+- **Why the game runs on core 1:** it steps on the same core that draws, once per
+  VGA frame, so drawing needs no lock and no interpolation. Remote input arrives
+  through a `queue_t` from core 0, and lwIP calls (haptics) go back through another,
+  so lwIP stays on core 0.
+- **Stepping:** the step count follows elapsed time (an accumulator, at most 4
+  steps a frame), so a slow frame doesn't slow the game.
+- **Init order:** `initVGA()` before `cyw43_arch_init()`. VGA claims PIO0 SMs 0–2
+  by number, and the WiFi driver takes the next free one. Sound uses timer alarm 0;
+  the SDK's alarm pool (and so the WiFi background context) uses alarm 3.
+- **Drawing:** back to front.
+  1. Clear to green.
+  2. The court quad and lines.
+  3. Shadows.
+  4. Everything beyond the net, farthest first.
+  5. The net.
+  6. Everything in front of it.
+  7. The HUD.
+
+  The driver's `drawHLine`/`fillTri` don't clip negative coordinates, so every fill
+  goes through `fill_convex()`/`fill_circle()` in render.c, which clip.
+- **Camera:** tilt is 30° (the web view used 35°), which centres the court on 480
+  rows. It still follows the near player back and tilts for the far player's head.
+- **Float, not fix15:** the RP2350's Cortex-M33 has a single-precision FPU, so a
+  float multiply or add is a single instruction, and `sqrtf`/`atan2f` are fast.
+  - Fixed point would make the port slower, not faster.
+  - It would also make it riskier: squared distances (v²/2a, hypot) overflow 16.16
+    near 180 m², and every line would differ from the tested TypeScript.
+  - Only the time fields are `double` (a few operations a step), so the clock
+    doesn't lose milliseconds after hours.
+  - The remotes (RP2040, no FPU) keep fix15 where it matters, in the IMU ISR.
+
+### Build: two boards, one build
+
+The SDK allows one `PICO_BOARD` per build directory.
+- **Main build:** `build/` (`pico_w`, what VS Code configures) builds the remotes.
+- **Nested build:** `firmware/CMakeLists.txt` builds the console in
+  `build/console-pico2w/` (`pico2_w`) through `ExternalProject`, and copies its
+  images to `build/firmware/`. So `cmake --build build` builds all three.
+- **VS Code:** **Run/Flash Console (Pico 2 W)** tasks and a **Console Debug** launch
+  config load `build/firmware/tennis_console.elf`. The console isn't a CMake launch
+  target, so **Run Project** only covers the remotes.
+- **Editor:** a merged compile database (`build/merged/`, used by
+  `.vscode/c_cpp_properties.json` and `.clangd`) covers both builds.
+- **Flashing:** the console now uses SDK USB stdio, which includes the reset
+  interface, so `picotool load -fx` reboots it into BOOTSEL itself (the USB-bridge
+  console couldn't).
+
+### Testing without the boards
+
+- **`firmware/test/run.sh`:** builds the C game on the laptop and runs
+  `game_test.c`.
+  - These are the `sim.test.ts` cases (serve lands in the box, auto rally, missed
+    swing loses the point, swing returns, gyro-X aim, a far swing ignored, button
+    serve), plus shot clearance, the racket geometry, and four seeded one-minute
+    rallies.
+  - The rallies check that players stay in their zones.
+- **Port check:** `run.sh trace` against `tools/sim_trace.ts` (the TypeScript sim)
+  plays the same seeded 30 s auto rally.
+  - All 36 hits, bounces and points come out on the same frames at the same
+    positions to 3 decimals (2026-11-19).
+  - Rerun it after changing either sim.
+- **Pictures:** `run.sh preview <dir>` draws real console frames, using render.c and
+  the unchanged VGA driver built against stand-in SDK headers (`test/host_vga/`).
+  It writes them as images.
+
+### Status (2026-11-19)
+
+| Piece | State |
+|---|---|
+| Console (`tennis_console`, Pico 2 W) | Written and builds; the game and the drawing are checked on the laptop (above). **Not yet run on hardware.** Check first: VGA picture, `fps`/frame-time and `overruns` in the once-a-second log, sound, both remotes joining |
+| Remotes (`tennis_remote_p1/p2`, Pico W) | Builds; Patrick's swing logic integrated. The serve button power-cycles the IMU (VCC on GP10) |
+| Web app | On hold; still builds and tests |
+
+### Next
+
+1. **Bring up the console:** check the VGA picture, sound, both remotes joining, and
+   the frame time on GPIO 3. The frame time must stay under 16.7 ms, and
+   `overruns` in the log must stay at 0.
+2. **Tune with real swings:** `ACCEL_*_G` on the remotes; `AIM_DEADBAND_DPS`,
+   `HIT_ZONE_M` and the movement constants in `firmware/game/game_const.h`.
+3. **Racket tracking** ([Racket tracking](#racket-tracking-the-on-screen-racket-follows-the-remote-planned-rp2350-console)).
+4. **Tennis scoring and alternating servers** (still a TODO in `sim.c`'s `point_to()`).
+
+## Repository layout
+
+```
+pico-tennis/
+  CMakeLists.txt, pico_sdk_import.cmake   firmware CMake project (Pico SDK 2.3.0; build/ is pico_w,
+                        the console builds nested in build/console-pico2w/ as pico2_w)
+  firmware/common/      tennis_net.h (UDP packet), lwIP opts, protothreads; web_proto.h + cobs.c (USB bridge, unused now)
+  firmware/game/        the game in plain C: physics, movement, sim, pose (C port of web/src/game, web/src/pose.ts)
+  firmware/console/     tennis_console (Pico 2 W): access point, game loop, render.c (VGA), sound.c, VGA/
+  firmware/remote/      tennis_remote_p1/p2 (Pico W): IMU, swing detection, serve button, haptics
+  firmware/test/        laptop tests of the C game, the TS-vs-C trace, frame previews
+  web/                  the web app (TypeScript, Three.js, Vite, Vitest), on hold; imu.html dashboard in use
+  tools/                serial_dump.py (USB bridge, unused now), sim_trace.ts (TS sim trace)
+  docs/PLAN.md          this file
+  .vscode/              Pico extension + CMake Tools setup, flash/debug/web tasks
+  .github/workflows/    deploy web/ to GitHub Pages
+```
+
+# Browser version (2026-11-12, on hold)
+
+All three boards were **Pico W (RP2040)**.
 
 - **Remotes.** Two handheld remotes detect swings with an MPU6050 and send them over
   WiFi (UDP).
@@ -13,6 +172,10 @@ Decided 2026-11-12. All three boards are **Pico W (RP2040)**.
   Pages.
 - **Link format.** Messages on the USB link are fixed-layout C structs, framed with
   **COBS** and checked with a **CRC-16**.
+
+The bridge firmware (`console.c` with TinyUSB, `usb_descriptors.c`) was replaced
+on 2026-11-19 and is in git history before then; `web_proto.h`, `cobs.c` and
+`tools/serial_dump.py` stay for when a bridge comes back.
 
 **Why not VGA:** the RP2040 has 264 KB of SRAM, so the VGA driver only fits
 single-buffered: one 153.6 KB frame buffer, since two don't fit. Every frame would be
@@ -40,22 +203,7 @@ networking (TinyUSB NCM) with the Pico serving the page.
 The cost is course fit: the embedded work is now the remotes and the bridge (see
 [Caveats](#caveats)).
 
-## Repository layout
-
-```
-pico-tennis/
-  CMakeLists.txt, pico_sdk_import.cmake   firmware CMake project (Pico SDK 2.3.0, PICO_BOARD=pico_w)
-  firmware/common/      tennis_net.h (UDP packet), web_proto.h + cobs.c (USB protocol), lwIP opts, protothreads
-  firmware/console/     tennis_console: access point + WiFi-to-USB bridge
-  firmware/remote/      tennis_remote_p1/p2: IMU, swing detection, serve button, haptics
-  web/                  the web app (TypeScript, Three.js, Vite, Vitest)
-  tools/serial_dump.py  talk to the console over USB without the web app
-  docs/PLAN.md          this file
-  .vscode/              Pico extension + CMake Tools setup, flash/debug/web tasks
-  .github/workflows/    deploy web/ to GitHub Pages
-```
-
-## Status (2026-11-12)
+## Status of the browser version (2026-11-12)
 
 | Piece | State |
 |---|---|
@@ -65,7 +213,7 @@ pico-tennis/
 | Remotes | Unchanged code, comments updated; builds for `pico_w`; ISR timing not yet measured |
 | Web app (`web/`) | Baseline written: Web Serial link, protocol, game logic ported from `console.c`, Three.js view matching the old VGA picture. 16 Vitest tests pass; type check and build pass; a headless Chrome run shows auto-rallies. **Not yet tested against a console**, not a git repo yet, no sound |
 
-## What changes at a glance
+## What changed for the browser version (2026-11-12)
 
 | Part | Before (Pico 2 W, VGA) | Now (Pico W, Web Serial) |
 |---|---|---|
@@ -86,7 +234,7 @@ history, where this project started:
 build that still runs that code (IMU as player 1, VGA, DAC sound) is on that
 repo's `final-tennis-rp2350-standalone` branch; it is not part of this repo.
 
-## Architecture
+## Browser architecture
 
 ```
  Remotes 1 and 2 (Pico W)          Console (Pico W), core 0 only        Laptop: Chrome / Edge
@@ -135,7 +283,7 @@ Envelopes are at most 254 bytes. That keeps the COBS code simple, because a run 
 
 | Type | Direction | Payload | Purpose |
 |---|---|---|---|
-| `0x01 REMOTE_PKT` | console → page | `web_remote_pkt_t`, 20 B | One remote packet (swing, button, heartbeat), forwarded as soon as it arrives |
+| `0x01 REMOTE_PKT` | console → page | `web_remote_pkt_t`, 24 B | One remote packet (swing, button, heartbeat), forwarded as soon as it arrives |
 | `0x02 PONG` | console → page | `web_pong_t`, 8 B | Reply to `PING`, for measuring round-trip time |
 | `0x03 LOG` | console → page | text, 0–200 B | Debug text. The console sends one when a page connects |
 | `0x81 PING` | page → console | `web_ping_t`, 4 B | Sent every second with the page's clock |
@@ -146,7 +294,7 @@ obvious from its type in a dump.
 
 ### Payloads
 
-`web_remote_pkt_t` is the remote's 16-byte `tennis_pkt_t`, unchanged, after the
+`web_remote_pkt_t` is the remote's 20-byte `tennis_pkt_t`, unchanged, after the
 console's clock at arrival. Offsets are relative to the start of the payload, which
 is envelope byte 2:
 
@@ -158,10 +306,12 @@ is envelope byte 2:
 | 6 | u8 | `player`: 1 or 2 |
 | 7 | u8 | `seq`: per-remote counter, used to spot drops |
 | 8 | u32 | `remote_ms`: the remote's clock when the event happened |
-| 12 | i16 | `peak_dps`: swing only, peak rate on the swing axis; sign = forehand (+) / backhand (−) |
+| 12 | i16 | `peak_dps`: swing only, the swing's strength: peak \|accel\| mapped onto 300–1500 °/s, the scale the game expects |
 | 14 | u16 | `duration_ms`: swing only, time above the start threshold |
 | 16 | i16 | `pitch_cdeg`: orientation at the event, hundredths of a degree |
 | 18 | i16 | `roll_cdeg` |
+| 20 | i16 | `aim_dps`: swing only, gyro X at the peak \|accel\|, °/s; + = left, − = right |
+| 22 | u16 | `peak_mg`: swing only, the peak \|accel\|, milli-g |
 
 The other payloads:
 
@@ -178,7 +328,7 @@ its natural alignment.
 
 ### Remote → console → page (a swing)
 
-1. **Remote.** The remote's swing detector sends a 16-byte `tennis_pkt_t` over UDP
+1. **Remote.** The remote's swing detector sends a 20-byte `tennis_pkt_t` over UDP
    (`remote.c`).
 2. **Copy out of lwIP.** In the lwIP background interrupt, `remote_udp_recv()` checks
    the length, magic, and player, then copies the packet and the arrival time into
@@ -186,9 +336,9 @@ its natural alignment.
 3. **Fill the struct.** `protothread_remote_rx` builds a `web_remote_pkt_t`
    (`console_ms` + the packet).
 4. **Serialize.** `page_send()` writes `[version][type]`, then `memcpy`s the payload
-   in, then appends the CRC, for a 24-byte envelope. It uses `memcpy`, never a cast:
+   in, then appends the CRC, for a 28-byte envelope. It uses `memcpy`, never a cast:
    `&env[2]` isn't word-aligned, and the M0+ faults on unaligned word access.
-5. **COBS encode.** This gives 25 bytes with no zeros. Adding the `0x00` makes 26
+5. **COBS encode.** This gives 29 bytes with no zeros. Adding the `0x00` makes 30
    bytes on the wire.
 6. **Send.** If `tud_cdc_write_available()` has room, `tud_cdc_write()` and
    `tud_cdc_write_flush()`. If it doesn't, the packet **stays in the ring** and is
@@ -235,21 +385,23 @@ Vitest suite:
 CRC-16       crc("123456789") = 0x29B1
 
 PING         browser_ms = 256
-  envelope   01 81 | 00 01 00 00 | 01 f4
-  wire       03 01 81 02 01 01 03 01 f4 00
+  envelope   02 81 | 00 01 00 00 | e1 3a
+  wire       03 02 81 02 01 01 03 e1 3a 00
 
 HAPTIC       player 1, 80 ms
-  wire       04 01 82 01 02 50 03 e8 55 00
+  wire       04 02 82 01 02 50 03 08 9b 00
 
 REMOTE_PKT   console_ms 123456, swing, player 2, seq 7, remote_ms 99999,
-             peak_dps -1234, duration 0, pitch -1.50°, roll 45.00°
-  envelope   01 01 | 40 e2 01 00 | 7e 02 02 07 | 9f 86 01 00 | 2e fb | 00 00 | 6a ff | 94 11 | 27 8c
-  wire       06 01 01 40 e2 01 08 7e 02 02 07 9f 86 01 03 2e fb 01 07 6a ff 94 11 27 8c 00
+             peak_dps 1234, duration 0, pitch -1.50°, roll 45.00°,
+             aim_dps -420, peak_mg 3100
+  envelope   02 01 | 40 e2 01 00 | 7e 02 02 07 | 9f 86 01 00 | d2 04 | 00 00 | 6a ff | 94 11
+             | 5c fe | 1c 0c | 70 b1
+  wire       06 02 01 40 e2 01 08 7e 02 02 07 9f 86 01 03 d2 04 01 0b 6a ff 94 11 5c fe 1c 0c 70 b1 00
 ```
 
 To decode COBS, read a code byte `c`, copy the next `c − 1` bytes, then output a
-`0x00` unless `c` was `0xFF` or the input has ended. For the PING: `03` → `01 81` +
-`00`, `02` → `01` + `00`, `01` → `00`, `03` → `01 f4`, end.
+`0x00` unless `c` was `0xFF` or the input has ended. For the PING: `03` → `02 81` +
+`00`, `02` → `01` + `00`, `01` → `00`, `03` → `e1 3a`, end.
 
 ### COBS and CRC in TypeScript (`src/protocol.ts`)
 
@@ -312,7 +464,7 @@ export function decodeRemotePkt(dv: DataView): RemotePkt {
 }
 ```
 
-## Console firmware (implemented)
+## Bridge console firmware (replaced 2026-11-19)
 
 `firmware/console/console.c`. Everything runs on core 0, and core 1 is not
 started.
@@ -956,23 +1108,25 @@ follow the IMU. If a remote's poses stop arriving for `POSE_TIMEOUT_MS`
   - The stroke moves less than 5° per 5 ms.
 - This is all page-side and needs no firmware change, so it comes first.
 
-**2. Remote: follow the IMU.**
+**2. Remote: follow the IMU.** *Superseded (2026-11-19) by
+[Racket tracking](#racket-tracking-the-on-screen-racket-follows-the-remote-planned-rp2350-console),
+written for the native console.*
 
 *New data.* The page only gets the remote's pitch and roll twice a second, in
 heartbeats, and once per swing. That's far too slow to animate a swing. Add a
 pose packet:
 
-- **`PKT_POSE = 4`** in `tennis_net.h`. It's the same 16 bytes, with the four
-  int16 fields after `remote_ms` reinterpreted as a unit quaternion
+- **`PKT_POSE = 4`** in `tennis_net.h`. It's the same 20 bytes, with the
+  first four int16 fields after `remote_ms` reinterpreted as a unit quaternion
   (qw, qx, qy, qz) scaled by 16384.
   - Give it its own named struct, or a union in `tennis_pkt_t`, and add
     `_Static_assert`s for the offsets.
   - Remotes send it at `POSE_HZ` (60 Hz) from `protothread_send` on core 0.
-- **Bump `WEB_PROTO_VERSION` to 2,** in `web_proto.h` and `protocol.ts` in the
+- **Bump `WEB_PROTO_VERSION` to 3,** in `web_proto.h` and `protocol.ts` in the
   same commit, as the protocol rule requires. Add a `POSE` test vector to
   `protocol.test.ts`, and teach `serial_dump.py` to print poses (throttled).
 - **Bandwidth:** 60 Hz × 2 remotes = 120 UDP packets/s. Forwarded over USB as
-  `REMOTE_PKT` messages (about 27 bytes framed), that's about 3.2 KB/s, well
+  `REMOTE_PKT` messages (about 31 bytes framed), that's about 3.7 KB/s, well
   within the console's 16-entry ring and USB. The remotes already keep WiFi
   power save off.
 
@@ -997,8 +1151,9 @@ pose packet:
 *Turning the remote's pose into the racket's.*
 - **Mounting:** the board's axes in the handle differ from the racket's. A
   fixed rotation `REMOTE_TO_RACKET` (a page constant) maps one to the other.
-  Find it with the IMU dashboard in the same session as `SWING_AXIS` /
-  `SWING_SIGN`. Later, the dashboard could also show the quaternion.
+  Find it with the IMU dashboard in the same session as checking the sign of
+  gyro X, which aims the shot. Later, the dashboard could also show the
+  quaternion.
 - **Heading (yaw) drifts,** because there's no magnetometer. Handle it on the
   page:
   - When the remote is nearly still (|gyro| below about 20 °/s for 0.5 s),
@@ -1059,11 +1214,466 @@ firmware/common/       tennis_net.h: PKT_POSE and its layout; web_proto.h: versi
 #### Order
 
 1. Two-sphere players and the auto stroke (page only). *Done.*
-2. `PKT_POSE`, protocol v2, and the decoding, plus `serial_dump.py`, with
+2. `PKT_POSE`, protocol v3, and the decoding, plus `serial_dump.py`, with
    the remote sending its current pitch and roll as a quaternion (no yaw) to
    test the path end to end.
 3. The Mahony filter on the remote, measured on GPIO 2.
 4. The mount rotation (with the IMU dashboard), yaw handling, and smoothing.
+
+### Racket tracking: the on-screen racket follows the remote (planned, RP2350 console)
+
+Planned 2026-11-19. This section replaces "2. Remote: follow the IMU" under
+[Racket orientation: two modes, per player](#racket-orientation-two-modes-per-player)
+for the new single-board console: a **Pico 2 W** that runs the AP, the 60 Hz sim,
+VGA (640×480, 16 colours, `vga16_graphics_v3`, core 1 draws), and DAC sound. The
+earlier version assumed the browser drew the racket; here the console does.
+Anything not measured or confirmed in a source is marked *(to check)*. Cycle counts
+marked *(est.)* are estimates, not measurements.
+
+**Decisions in one place**
+
+| Question | Decision | Main reason |
+|---|---|---|
+| Who computes orientation | The **remote**, in software: a 6-axis **Mahony** filter in float, at 1 kHz in the existing IMU ISR | It sees every 1 kHz sample. The DMP would force a 200 Hz sample rate and ±2 g, which breaks the swing detector |
+| MPU6050 DMP | **Not used** | See [DMP](#the-mpu6050-dmp-rejected) |
+| Packet | **`PKT_POSE = 4`**, the same 20 bytes: a Q14 quaternion, peak gyro, and flags | It fits the v2 layout with no new fields |
+| Pose rate | **`POSE_HZ` = 100** per remote, a `#define` | Every 59.5 Hz VGA frame gets a fresh pose. About 4% of airtime *(est.)* |
+| Mount (board → racket) | A constant per player on the console, found once with a two-pose gravity calibration (`tools/mount_cal.py`) | It only needs gravity, so yaw drift can't affect it |
+| Yaw (no magnetometer) | Console side: **"point at the screen and press serve" snaps heading to 0**, plus a **slow leak toward 0 while the remote is still**. Swings use the full gyro yaw | Drift is slow and swings are short, so short-term gyro yaw is accurate |
+| What the racket means for gameplay | **Cosmetic.** Hits stay decided by `PKT_SWING` and the hit window | As now |
+| Blending | Stage 1: show the IMU pose as it is. Stage 2 (optional): a contact assist that pulls the face onto the ball around a hit | Ship the honest version first and judge it on real play |
+| Remote lost | After 250 ms with no pose, blend to the auto stroke over 200 ms | Same rule as the old plan |
+
+#### The MPU6050 DMP (rejected)
+
+What it offers:
+
+- The on-chip DMP fuses gyro and accel into a quaternion and writes it to the FIFO,
+  so the remote would run no filter.
+- **i2cdevlib's `MPU6050_6Axis_MotionApps20`** uploads a 1929-byte DMP image
+  (plus a 192-byte config and 47-byte updates). It writes a 42-byte FIFO packet
+  (quaternion as 4 × int32, gyro, accel) and sets 200 Hz, DLPF 42 Hz, ±2000 °/s.
+  The quaternion is read as int16 / 16384.
+- **`MotionApps612`** (Motion Driver 6.12 image) uploads 3062 bytes and writes a
+  28-byte packet. It sets **accel ±2 g**, DLPF 188 Hz, and `SMPLRT_DIV` = 4.
+  It also runs a gyro calibration after about 0.5 s without motion. Its FIFO rate
+  divisor is fixed inside the image (default 1, so likely 100 Hz output, *to check*).
+- Ports: i2cdevlib and Electronic Cats' fork (Arduino C++, MIT) are the usual
+  source, and there's a Rust crate (`mpu6050-dmp`). There's **no known Pico SDK C
+  port of the DMP loader**. The Pico C libraries found only read raw data
+  *(to check)*. A port means rewriting the I2Cdev layer, roughly 400 lines.
+
+Why not:
+
+1. **It takes over the sample rate.** The register map says "the sensor register
+   output, FIFO output, DMP sampling and Motion detection are all based on the
+   Sample Rate". With the DMP at 200 Hz, the raw registers also update at 200 Hz
+   (and are low-passed at 42 or 188 Hz). The swing detector needs 1 kHz with the
+   DLPF off (`DLPF_CFG` 0: 260 Hz accel bandwidth, as now).
+2. **It assumes ±2 g.** Both images set or assume ±2 g (+1 g = 16384). The swing
+   detector's thresholds are 2–4 g at ±16 g. Changing `ACCEL_CONFIG` under the DMP
+   would mis-scale its gravity reference *(to check; not pursued)*.
+3. **The serve-button power cycle** would have to re-upload and verify 2–3 KB
+   (about 0.15 s at 400 kHz *(est.)*) on every press, on top of the current 0.4 s.
+4. **Clones.** Many GY-521 boards carry non-InvenSense chips (WHO_AM_I 0x70,
+   0x72, or 0x98), and there are reports of DMP load or verify failures on them.
+   `remote.c` already accepts any WHO_AM_I because "clones vary".
+5. **Licence.** The i2cdevlib wrapper is MIT, but the DMP image is InvenSense's
+   binary, and its terms are unclear *(to check)*.
+6. **It gains nothing on yaw.** Its 6-axis output drifts in yaw like any
+   gyro + accel filter.
+
+#### Mahony on the RP2040 (soft float)
+
+- **Operation count.** A 6-axis Mahony update with an accel gate and a PI bias
+  term, compiled with arm-none-eabi-gcc 15.2 at `-O2` for `cortex-m0plus` in a
+  scratch file, makes **44 fmul, 33 fadd/fsub, 2 fdiv, 2 sqrtf, and 2 fcmp** calls
+  (880 bytes of code). Madgwick's IMU update is about 109 scalar ops, so it's no
+  cheaper.
+- **Cost per op.** On RP2040, `pico_float` uses the bootrom's hand-coded float
+  routines (`pico/float.h`, SDK 2.3.0). Qfplib-M0 by the same author, measured on
+  a Cortex-M0, takes about fadd 76, fmul 62, fdiv 83, and fsqrt 67 cycles,
+  including call overhead. The RP2040 bootrom is assumed to be similar *(to check
+  with the SDK's `float_benchmark.c`)*.
+- **Estimate:** 44×62 + 33×77 + 2×83 + 2×67 + about 500 of loads and calls ≈
+  **6,000 cycles ≈ 40 µs at 150 MHz** *(est.; budget 35–60 µs)*.
+- **Fixed point (Q2.30)** needs 32×32→64-bit products, which the M0+ doesn't have
+  in hardware (each is an `__aeabi_lmul` call, as a scratch compile confirms).
+  That's about 44 × 25 cycles plus two integer square roots ≈ 1,500–2,000 cycles
+  ≈ **10–13 µs** *(est.)*. fix15 (Q16) is too coarse: at 1 kHz, 1 °/s is 0.57 LSB
+  of the half-angle step, so slow rotations vanish. Only go to Q30 if the float
+  version doesn't fit.
+- **The ISR budget at 1 kHz** (`on_pwm_wrap`, measured on GPIO 2):
+
+  | Part | Now | Planned |
+  |---|---|---|
+  | I2C: two 6-byte reads at 400 kHz (≈ 84 bit times each) | ≈ 420 µs *(est.)* | One **14-byte burst** 0x3B–0x48 (≈ 156 bit times) ≈ 390 µs *(est.)*. It's also coherent: the register map says a burst read is from one sampling instant, and today's two reads can straddle an update |
+  | Complementary filter (2 atan2f, 2 sqrtf) | ≈ 15–25 µs *(est.)* | Removed |
+  | Mahony | — | ≈ 40 µs *(est.)*; it also gives \|a\| for the swing detector |
+  | Swing detector, dashboard low-pass | a few µs | Same |
+  | **Total** | ≈ 450 µs | **≈ 440–480 µs, under 50% of core 1** *(est.)* |
+
+- **Decision: Mahony in float in the ISR at 1 kHz.**
+  - If GPIO 2 shows more than 600 µs, run the filter in core 1's loop on a queue of
+    raw samples (as the dashboard does), or average two gyro samples and update at
+    500 Hz.
+  - Only after that, go to Q30.
+  - Mark the ISR `__not_in_flash_func` if GPIO 2 shows jitter from XIP cache misses
+    while core 0 runs WiFi *(to check)*.
+- **The I2C timeout must grow.** `mpu6050_read_raw()` uses 250 µs timeouts. A
+  14-byte read takes about 340 µs *(est.)*, so set about 1000 µs.
+
+**Filter details** (`firmware/remote/imu_filter.c/.h`, no SDK headers, so it builds on the host):
+
+- `q` maps board vectors to the remote's world frame (z up, heading arbitrary).
+  It's initialised from the first accelerometer sample (tilt from gravity, yaw 0),
+  so there's no 1 s settling at boot.
+- Gains:
+  - Kp = 1 rad/s per unit error, so tilt converges with τ ≈ 1 s, like Lab 3's 0.999
+    at 1 kHz.
+  - Ki = 0.02, which learns the x/y gyro bias, the part gravity can see.
+- **Accel gate:** skip the correction unless 0.9 g < |a| < 1.1 g *and* |ω| < 300 °/s.
+  During a swing, centripetal acceleration (r·ω² ≈ 0.1 m × (20 rad/s)² ≈ 4 g) would
+  tip "down" the wrong way.
+- **Gyro bias:**
+  - **At boot:** wait for 1 s of stillness (|ω − b| < 5 °/s and ||a| − 1| < 0.05 g),
+    average the gyro over it, set `BIAS_VALID`, and give a short haptic buzz.
+    "Power the remote on lying on the table" goes in the README.
+  - **After that:** refine the bias in every 1 s still window with a small gain.
+    That covers the z axis, which Ki can't see.
+  - Keep the bias in software, not the MPU's offset registers, because the
+    serve-button power cycle resets those registers.
+  - The MPU6050's initial gyro zero-rate offset is up to ±20 °/s, and its scale
+    tolerance is ±3%, from the product spec *(to check against PS-MPU-6000A)*. A 3%
+    scale error turns a 180° swing into 5° of heading error, which the yaw leak
+    then removes.
+- **Saturation:** at ±2000 °/s, count samples at or above 1990 °/s per swing and
+  set `GYRO_CLIPPED`.
+  - Whether real swings clip is *to check* on the IMU dashboard. No published
+    figure was found.
+  - Clipping shows up as heading error after the swing. Tilt recovers through the
+    accel correction within about 1 s.
+- **Pitch and roll** for heartbeats and swing packets are computed from `q` on
+  core 0 when the packet is sent (2 atan2f, a few times a second), so there's one
+  estimate.
+- **Hand-off to core 0:** a sequence-counter double buffer (seqlock) of
+  `{q, sample_ms, max_abs_gyro, flags}` with `__dmb()`. Core 0 retries if the count
+  is odd or changed.
+- **IMU power cycle:** while the IMU is down, keep `q` and set `IMU_DOWN`. When it's
+  back, resume integrating, keeping the bias and `q`.
+  - **Recommendation:** power-cycle only when the IMU has stopped answering
+    (WHO_AM_I fails, or 50 identical samples in a row), not on every serve press.
+    Every press now blanks the IMU for 0.4 s, exactly while the server is swinging
+    on screen.
+  - That changes Patrick's design, so agree it with him first.
+
+#### Yaw with no magnetometer
+
+Options considered:
+
+| Strategy | Good | Bad |
+|---|---|---|
+| Pitch/roll only, azimuth from the auto stroke | No drift at all | A forehand is mostly rotation about the vertical. The swing you see wouldn't be yours |
+| Re-centre on the serve button | Exact, and the player chooses when | Only the server presses. The receiver can go a whole game without pressing |
+| Re-centre when still | Automatic | A player holding the racket out to the side gets pulled forward |
+| Anchor to the player's facing with a slow leak, plus a snap on the button | Bounds the drift for both players and keeps swings fully gyro-driven | Holding the racket off-centre creeps back slowly (cosmetic) |
+
+**Decision: the last row, all on the console** (`racket_track.c`):
+
+- **Heading convention.** The racket's long axis pointing at the screen (the net)
+  is heading 0. Each player's frame is x = their right, y = toward the net, z up.
+- **Snap.** On `PKT_BUTTON` from player p, rotate p's yaw offset so the current
+  heading becomes 0. Skip it if the long axis is within 35° of vertical
+  (|dir.z| > 0.82), where heading is ill-defined.
+  - The HUD says "point at the screen and press serve to re-centre", as in Wii
+    Sports Resort.
+  - Any press re-centres, even one the game ignores.
+- **Leak.** While the pose has `STILL` set (the remote saw |ω| < 20 °/s for 0.5 s)
+  and |dir.z| < 0.82, pull the heading toward 0 with τ = 3 s.
+  - It's off whenever `SWING_ACTIVE` is set, or the last pose's `max_abs_gyro` is
+    over 60 °/s.
+  - Tuning option: a dead zone, so only error beyond ±40° leaks. That keeps
+    deliberate off-centre holds.
+- **Expected drift.** With the bias calibrated, the residual drift is a few
+  degrees per minute *(est.)*. Most of the heading error will come from clipped
+  swings and the 3% scale error, and the leak removes both within seconds.
+
+#### Mount calibration (board → racket)
+
+- **Racket frame:** x_r is across the face, y_r is the long axis from grip to head,
+  and z_r is the string normal on the **front** face. Mark the front with tape. A
+  forehand hits with the front and a backhand with the back.
+- **Procedure.** `tools/mount_cal.py` reads the remote's USB dashboard stream
+  (`imu 1`, `$I` lines with low-passed accel in mg), so it needs no console UI:
+  1. "Stand the racket on its butt cap, head up, still." Average the accel for 1 s.
+     That's **y_r in board coordinates** (accel reads +1 g up).
+  2. "Lay it flat, front face up." Average for 1 s. That's **z_r**.
+  3. Reject the result if the two directions aren't 90° ± 10° apart. Otherwise
+     z_r ← normalise(z_r − (z_r·y_r) y_r), and x_r = y_r × z_r.
+  4. Print `M` (columns x_r, y_r, z_r, racket → board) as a quaternion initialiser
+     for `firmware/console/racket_mount.h`, one per player (the remotes are built
+     per player, `PLAYER_ID`).
+- **Redo it** whenever a board is re-mounted. Two poses are enough, because
+  gravity fixes two axes and orthogonality fixes the third.
+- **The world pose:** q_racket = Q_FACING(p) · Q_yaw(p) · q_remote · M.
+  - Q_FACING turns player 2 by 180° about z.
+  - Q_yaw is the snap/leak state.
+
+#### The pose packet
+
+`PKT_POSE = 4`, the same 20 bytes, with a union in `tennis_pkt_t`:
+
+| Offset | v2 field (swing) | `PKT_POSE` field | Encoding |
+|---|---|---|---|
+| 0–3 | magic, type, player, seq | same | `seq` shared with every packet type, so gaps show losses |
+| 4 | `remote_ms` | `sample_ms` | ms since boot **of the IMU sample** in `q`, not the send time |
+| 8 | `peak_dps` | `qw` | int16, ×16384 (Q14). The filter keeps \|q\| = 1, so it never overflows |
+| 10 | `duration_ms` | `qx` | int16 (the union makes the slot signed) |
+| 12 | `pitch_cdeg` | `qy` | int16 |
+| 14 | `roll_cdeg` | `qz` | int16 |
+| 16 | `aim_dps` | `max_gyro_dps` | int16: max \|ω\| on any axis since the last pose |
+| 18 | `peak_mg` | `flags` | uint16, below |
+
+- **`flags`:**
+  - bit 0 `BIAS_VALID`
+  - bit 1 `STILL`
+  - bit 2 `SWING_ACTIVE` (detector state, known at swing *start*, about 100–200 ms
+    before `PKT_SWING`)
+  - bit 3 `GYRO_CLIPPED` (since the last pose)
+  - bit 4 `ACCEL_GATED` (no gravity correction for more than half the samples since
+    the last pose)
+  - bit 5 `IMU_DOWN`
+  - bits 8–15: `imu_power_cycles` & 0xFF
+- **Asserts:** `_Static_assert`s on `sizeof` (20) and on `offsetof` each pose field.
+- **Resolution:** Q14 resolves about 0.007°, far below a pixel.
+- **Sending:** `protothread_send` sends at `POSE_HZ` while WiFi is up. Heartbeats
+  stay at 2 Hz (simplest; the console counts any packet as alive).
+- **Versioning:** the web page is out of the loop, so nothing to bump now. If the
+  page comes back through a USB bridge, bump `WEB_PROTO_VERSION` to 3 then.
+
+#### Latency, bandwidth, loss
+
+- **Air:** a 20-byte payload + 8 UDP + 20 IP + 8 LLC + 24 MAC + 4 FCS + 16 CCMP
+  ≈ 100 B per frame. 2 remotes × 100 Hz = 200 frames/s ≈ 20 KB/s.
+  - Airtime, counting preamble, ACK, and backoff (≈ 0.2 ms each), is about 4%
+    *(est.)*.
+  - On the remote, `udp_sendto` costs about 0.1–0.3 ms of core 0 per packet
+    *(to check)*.
+- **Loss:** 802.11 retries unicast frames at the MAC level, so app-level loss
+  should be rare *(to check with `seq` gaps while VGA runs)*. A lost pose just
+  widens one interpolation span.
+- **Latency budget at 100 Hz:**
+
+  | Stage | Delay |
+  |---|---|
+  | Sensor (DLPF 0: about 1 ms) + waiting for the next 1 kHz sample | 1–2 ms |
+  | Waiting for the next pose send | 0–10 ms (5 average) |
+  | WiFi | 1–5 ms typical, tens of ms on retries *(to check)* |
+  | Console interpolation delay `D` | 12 ms (tunable, 0 = newest pose) |
+  | Snapshot → drawn → shown (double buffer) | 17–34 ms |
+  | **Total** | **about 40–60 ms** *(est.)* |
+
+  The display pipeline dominates. At 60 Hz the old figure (15–25 ms) left out
+  display.
+- **Console timing** (per player, in the UDP receive callback on core 0):
+  - Push `{sample_ms, q, flags, max_gyro, arrival_us}` into an 8-entry ring.
+  - **Clock offset:** offset = arrival_ms − sample_ms. Track the **minimum** over a
+    2 s window: it follows the least-delayed packet and tracks crystal drift
+    (±30 ppm is 0.06 ms/s).
+  - **Render time:** in the remote's clock, t = now − offset − `D`. Nlerp between
+    the two poses that bracket t; the poses are close, so nlerp ≈ slerp.
+  - **If no newer pose:** extrapolate with the angular velocity from the last two
+    poses for up to 40 ms, then hold.
+  - **After `POSE_TIMEOUT_MS` (250 ms) without a pose:** lost (see blending).
+- **Where it runs.** Core 0 computes each player's `RacketPose {grip, dir,
+  normal, mode, front_visible}` into the view snapshot after each sim step. Core 1
+  only projects and draws.
+- **Counters for the debug HUD:** pose rate, `seq` gaps, latest age, clipped and
+  gated counts per player.
+
+#### Drawing on the RP2350 VGA
+
+- **Quaternion → axes.** q_racket gives a 3×3 matrix (≈ 30 flops).
+  dir = R·(0,1,0), normal = R·(0,0,1), across = R·(1,0,0).
+- **Position from the spoke,** as in `pose.ts`: grip = body_centre + dir ×
+  `GRIP_FROM_CENTER_M`. The IMU gives orientation only, and the spoke turns it into
+  a position, so pointing forward puts the racket in front of the body.
+  - Clamp the elevation to `ELEVATION_RANGE` (−50°…70°) by rotating the whole frame
+    about the horizontal axis ⟂ dir. Otherwise a racket pointing down would put the
+    head through the court.
+- **Points** (×`RACKET_DRAW_SCALE` 1.6):
+  - handle: grip → throat, grip + dir·`HANDLE_L`
+  - head centre: c = throat + dir·`HEAD_L`/2
+  - **N = 16 oval points:** c + cos θ·(`HEAD_L`/2)·dir + sin θ·(`HEAD_W`/2)·across
+  - Project each with the existing `project()` (`CAM_Y` −6, `CAM_Z` 7, 35°,
+    `FOCAL` 500).
+- **Fill:** a new `fill_convex_poly(pts, n, color)`: a scanline edge walk with
+  clipping to 0–639 and 0–479, using `drawHLine` only for clipped spans.
+  - **`drawHLine` and `fillTri` don't clip x < 0 or y < 0.** A negative y writes
+    before the frame buffer, which corrupts memory.
+  - A near player behind the baseline can put the racket below row 479 (y = −3 m
+    projects to about row 500 *(est.)*), so clipping is required.
+- **Which side shows:** front_visible = normal · (camera − c) > 0.
+  - Front: solid **WHITE**. Back: solid **CYAN**. Rim: a **BLACK** outline (the
+    court is BLUE). Handle: **DARK_ORANGE**, 2 px.
+  - Alternative: the back as 3 + 3 white string lines with no fill, so the court
+    shows through.
+  - Pick on the monitor. Yes, the 16 colours are enough.
+  - **Edge-on** (|n̂·v̂| < 0.15): draw only the rim polyline, since the fill would be
+    a sliver.
+- **Draw order:** if the head centre is closer to the camera than the body
+  centre, draw the racket after the body; otherwise before.
+- **Size and cost:**
+  - The near head is about 33 × 26 px at a depth of about 8.2 m. The far head is
+    about 10 × 8 px.
+  - Cost per racket: 19 projections (≈ 1k cycles with the FPU's VDIV) + fill
+    (≈ 30 spans ≈ 3k) + rim (≈ 100 px of Bresenham ≈ 2k) + handle (≈ 1.5k)
+    ≈ **8–10k cycles ≈ 60 µs**.
+  - Two rackets take about 0.1 ms of the 16.8 ms frame (under 1%) *(est.;
+    check on GPIO 22)*.
+
+#### Gameplay: what the racket shows
+
+- **Modes per player:**
+  - **AUTO** (the existing stroke) when there's no remote, the pose is lost, or
+    `BIAS_VALID` is clear.
+  - **IMU** otherwise.
+  - Switching either way slerps over 200 ms instead of jumping.
+- **Stage 1: trust the IMU.** The racket is the remote, always.
+  - The ball leaves on `PKT_SWING` arrival, which is at the *end* of the swing
+    (|a| back under 1.3 g), so on screen the racket is usually in its
+    follow-through when the ball goes.
+  - That's honest, and it's the first thing to try on real players.
+- **Stage 2 (optional): contact assist.** Use it if stage 1 looks disconnected.
+  - **Contact pose:** `racketPose()` at `anglesTo(ball)`, so the strings are on the
+    ball and face the net.
+  - **Weight w toward it:**
+    - Rises with τ = 40 ms while `SWING_ACTIVE` is set, the player has a plan, and
+      the ball is within the hit zone plus 1 m. The pose packet carries
+      `SWING_ACTIVE` from swing start, so the console sees it before the swing
+      packet.
+    - On the hit event, w = 1 for 50 ms, then decays with τ = 80 ms.
+    - With no hit, w decays as soon as `SWING_ACTIVE` clears.
+    - The serve uses the same rule, with the ball at the toss.
+  - **Effect:** the swing still comes from the hand, but at contact the face is on
+    the ball. It also hides the least reliable IMU moments (accel gated, gyro
+    clipped).
+  - **Rejected:** snapping to the auto stroke for the whole ±0.25 s around the
+    planned contact. That shows a perfect swing even when the player swung early or
+    late, and hides real misses.
+- **Remote lost:** blend to AUTO over 200 ms, and the HUD shows "P1 auto". Blend
+  back over 300 ms when poses return.
+- **Not changed:** `on_swing()`, the hit window, aim from gyro X, and strength
+  from peak |a|. Using the tracked racket for aim or contact is a later idea.
+
+#### Order of work, with checks
+
+Remote:
+
+1. **One 14-byte burst read**, with the timeout raised to 1000 µs.
+   - *Check:* the GPIO 2 high time before and after (scope). The dashboard traces
+     are unchanged.
+2. **`imu_filter.c` (Mahony + bias + still detector), host-tested,** replacing
+   the complementary filter. Pitch and roll now come from `q`.
+   - *Host tests:*
+     - A still board with a wrong start converges to gravity within 3τ.
+     - 90 °/s about z for 1 s gives 90° ± 1° of yaw.
+     - A 3 g centripetal burst moves tilt by less than 2°.
+     - Ki learns an x bias of 2 °/s.
+     - `BIAS_VALID` sets only after 1 s still.
+   - *Board checks:*
+     - Slow tilts agree with atan2 of the accel within 2°.
+     - The ISR is under 600 µs on GPIO 2.
+     - Clip counts during hard swings, read on the dashboard.
+3. **`PKT_POSE`** with the union and `_Static_assert`s, the seqlock, and sending at
+   `POSE_HZ`. Make the IMU power cycle conditional, if Patrick agrees.
+   - *Checks:*
+     - The UART log prints q at 2 Hz, and |q| = 1.
+     - Packets/s on the console ≈ 100 per remote.
+
+Console:
+
+4. **Decode and timing:** per-player ring, clock offset, interpolation/extrapolation,
+   timeout, and HUD counters. Pure C (`racket_track.c`), host-tested.
+   - *Host tests:*
+     - A known packet decodes to the expected normalised q.
+     - Nlerp hits its endpoints.
+     - Extrapolation stops at 40 ms.
+     - 250 ms of silence gives AUTO.
+     - The offset tracks the minimum.
+   - *Board check:* `seq` gaps per minute with VGA on.
+5. **Frame chain:** facing, yaw snap and leak, and the mount (identity first).
+   - *Host tests:*
+     - An identity mount leaves the pose unchanged.
+     - The snap gives heading 0 and is skipped near vertical.
+     - The leak converges when `STILL` and doesn't act with `SWING_ACTIVE`.
+     - Player 2 is mirrored.
+6. **`tools/mount_cal.py` and `racket_mount.h`.**
+   - *Test:* synthetic gravity pairs give a known M, and a non-perpendicular pair
+     is rejected.
+   - *Board check:* with the racket held at known poses (head up, pointing at the
+     screen, front face up), the drawn racket matches.
+7. **Drawing:** projection, `fill_convex()` (render.c, already clipped), front/back colours,
+   edge-on, and draw order.
+   - *Host test:* the filler on a fake 640×480 buffer with guard bytes. Polygons
+     fully or partly off-screen never touch the guards.
+   - *Board check:* GPIO 3 frame time with both rackets.
+8. **Modes and blending** (AUTO ⇄ IMU and lost).
+   - *Board check:* unplug a remote mid-rally and see a smooth switch to auto.
+9. **Measure:**
+   - End-to-end latency: film the hand and the monitor with a 240 fps phone and
+     count frames between real and drawn motion.
+   - Tune `D` (0 vs 12 ms) and the leak τ by eye.
+10. **Stage 2 contact assist**, only if stage 1 looks wrong in play. Tune τ and
+    the zone with real swings.
+
+#### Risks and open points
+
+- **The ISR budget** is an estimate. If I2C plus float goes past about 60% of core
+  1, use the 500 Hz loop fallback.
+- **Gyro clipping at ±2000 °/s** in hard swings would corrupt heading for a few
+  seconds after each swing *(to check on the dashboard)*. The leak and the snap
+  contain it. The MPU6050 has no wider range.
+- **The serve-press IMU power cycle** blanks tracking for 0.4 s at each serve.
+  The fix needs Patrick's agreement.
+- **The yaw convention** depends on players actually pointing at the screen when
+  they press serve. Teach it on the HUD.
+- **WiFi jitter** with the Pico 2 W doing AP, VGA, and sound on one board *(to
+  check: `seq` gaps and age histogram)*.
+- **Clipping bugs** in the VGA library's `drawHLine`/`fillTri` (no x < 0 or y < 0
+  check) can corrupt RAM. Route every racket span through the clipped filler.
+- **The mount** changes if the board shifts in the handle, so re-run
+  `mount_cal.py`.
+- **The racket and the ball disagree** on screen in stage 1 (by design). Players
+  may read it as a missed hit.
+
+#### Sources
+
+- MPU-6000/6050 Register Map rev 4.2 (RM-MPU-6000A-00): Sample Rate drives
+  registers, FIFO, and DMP; the DLPF table; burst-read coherence.
+  https://cdn.sparkfun.com/datasheets/Sensors/Accelerometers/RM-MPU-6000A.pdf
+- MPU-6000/6050 Product Specification (PS-MPU-6000A), for the ZRO tolerance and
+  scale factor (not fetched; numbers *to check*).
+  https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Datasheet1.pdf
+- i2cdevlib MotionApps 2.0 (image size, packet, 200 Hz, DLPF 42 Hz, Q14 quaternion, MIT).
+  https://github.com/jrowberg/i2cdevlib/blob/master/Arduino/MPU6050/MPU6050_6Axis_MotionApps20.cpp
+- i2cdevlib MotionApps 6.12 (3062-byte image, 28-byte packet, ±2 g, run-time gyro calibration).
+  https://github.com/jrowberg/i2cdevlib/blob/master/Arduino/MPU6050/MPU6050_6Axis_MotionApps612.cpp
+- Electronic Cats MPU6050 library (i2cdevlib fork; 2.0, 6.12, and 4.1 classes). https://github.com/ElectronicCats/mpu6050
+- Rust `mpu6050-dmp` crate (bare-metal DMP reference). https://docs.rs/mpu6050-dmp
+- Pico SDK MPU6050 C library (raw reads; DMP support *to check*). https://github.com/HumansAreWeak/rpi-pico-mpu6050
+- Clone reports: WHO_AM_I 0x98 (https://forum.arduino.cc/t/mpu-6050-a-module-problems-who-am-i-reports-0x98-not-0x68-as-it-should-fake-mpu-6050/861956),
+  DMP connection failure (https://forum.arduino.cc/t/mpu6050-connection-failure-with-dmp/925131),
+  i2cdevlib issue on DMP verification failing (https://github.com/jrowberg/i2cdevlib/issues/371; seen only in a search summary, not opened).
+- Qfplib-M0 cycle counts (fadd 76, fmul 62, fdiv 83, fsqrt 67, fatan2 673). https://github.com/mysterywolf/Qfplib-M0-full/blob/master/README.md
+- Pico SDK float benchmark (to measure the bootrom routines). https://github.com/raspberrypi/pico-sdk/blob/master/test/pico_float_test/float_benchmark.c
+- Pico SDK 2.3.0 `pico/float.h` (RP2040 uses the bootrom's hand-coded float), local: `~/.pico-sdk/sdk/2.3.0/src/rp2_common/pico_float/include/pico/float.h`
+- Cornell ECE 4760, RP2040 floating point vs fixed point. https://people.ece.cornell.edu/land/courses/ece4760/RP2040/C_SDK_floating_point/index_floating_point.html
+- RP2040/RP2350 float benchmark. https://github.com/tana/pico_float_bench
+- Madgwick internal report (IMU update ≈ 109 scalar ops). https://courses.cs.washington.edu/courses/cse466/14au/labs/l4/madgwick_internal_report.pdf
+- Mahony filter reference. https://ahrs.readthedocs.io/en/latest/filters/mahony.html. Original paper: Mahony, Hamel, Pflimlin, "Nonlinear Complementary Filters on the Special Orthogonal Group", IEEE TAC 53(5), 2008, doi:10.1109/TAC.2008.923738
+- Hunter Adams' `vga16_graphics_v3.c` (`drawHLine`/`fillTri` without negative-coordinate clipping) and the `final-tennis-rp2350-standalone` camera (`project()`), local: `Hunter-Adams-RP2040-Demos`, `Labs/Final_Tennis/`
+- Repo: `firmware/remote/remote.c`, `mpu6050.c/.h`, `firmware/common/tennis_net.h`, `web/src/pose.ts`, `web/src/game/sim.ts` (`onSwing`, `HIT_ZONE_M`)
 
 ### Sound (`src/audio.ts`)
 
@@ -1171,7 +1781,7 @@ camera.rotation.x = -35 * Math.PI / 180;
 - **Performance target.** A steady 60 fps on the demo laptop's integrated GPU. Watch
   the HUD's fps counter whenever you add effects.
 
-## Resource budget (console Pico W)
+## Resource budget (bridge console, Pico W)
 
 | Resource | Limit | Use | Notes |
 |---|---|---|---|
@@ -1244,16 +1854,20 @@ The remotes and the network come first, as the proposal says.
     tune its constants with real swings after step 9.
 11. **Player model and racket** ([Player model and racket](#player-model-and-racket-planned)).
     The two-sphere players and the auto stroke are done (2026-11-14).
-    Following the IMU needs `PKT_POSE` (protocol v2) and a Mahony filter on the
+    Following the IMU needs `PKT_POSE` (protocol v3) and a Mahony filter on the
     remotes, so it comes after the bridge and remotes are tested (step 1).
 12. **Volleys** ([Stage 3: volleys](#stage-3-volleys)). Done (2026-11-14); tune the
     volley hit window and `NET_PLAYER_M` with real swings after step 9.
-
+13. **Native console** ([Native console](#native-console-pico-2-w)). Written
+    (2026-11-19): the game ported to C, VGA drawing, sound, the Pico 2 W build.
+    Next: bring it up on the board.
+14. **Racket tracking** ([Racket tracking](#racket-tracking-the-on-screen-racket-follows-the-remote-planned-rp2350-console)).
+    Planned (2026-11-19), after step 13 runs on hardware.
 ## Open questions
 
-- Are both players right-handed? The racket side (forehand = right) and
-  `SWING_SIGN` assume so. A left-handed player needs a per-player handedness
-  setting that mirrors both.
+- Are both players right-handed? The racket side (forehand = right) and the
+  shot's direction (gyro X: + is the player's left) assume so. A left-handed
+  player needs a per-player handedness setting that mirrors both.
 
 - Should a player ever fail to reach the ball? The movement plan always finds a
   reachable contact point, as in Wii Tennis. Letting a very wide, hard shot be a

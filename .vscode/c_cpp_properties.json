@@ -7,7 +7,9 @@
             // Without this, go-to-definition and IntelliSense fall back to the
             // static includePath below and fail to resolve SDK headers.
             "configurationProvider": "ms-vscode.cmake-tools",
-            "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+            // Both builds' files: the remotes (build/) and the console's nested
+            // pico2_w build (build/console-pico2w/), merged by the tennis_console target
+            "compileCommands": "${workspaceFolder}/build/merged/compile_commands.json",
 
             "includePath": [
                 "${workspaceFolder}/**",

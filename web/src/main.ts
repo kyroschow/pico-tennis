@@ -78,7 +78,7 @@ scene.renderer.setAnimationLoop(() => {
   acc += frameMs;
   while (acc >= STEP_MS) {
     for (const ev of inputs.drain()) {
-      if (ev.kind === 'swing') sim.onSwing(ev.player, ev.peakDps);
+      if (ev.kind === 'swing') sim.onSwing(ev.player, ev.peakDps, ev.aimDps);
       else sim.onButton(ev.player);
     }
     prev = curr;
