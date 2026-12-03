@@ -68,7 +68,7 @@ int main(int argc, char **argv)
     for (int i = 1; i <= 2400 && keep[k]; i++) {
         sim_step(&sim);
         int n = sim_take_events(&sim, ev, SIM_MAX_EVENTS);
-        render_frame(&sim, &hud, 1.0f / 60);
+        render_frame(&sim, &hud, NULL, 1.0f / 60);
         if (i == keep[k]) { write_ppm(dir, i); k++; }
     }
     // A point: player 2 has a remote but never swings, so P1's serve wins it
@@ -80,7 +80,7 @@ int main(int argc, char **argv)
     for (int i = 1; i <= 600; i++) {
         sim_step(&sim);
         sim.n_events = 0;
-        render_frame(&sim, &hud, 1.0f / 60);
+        render_frame(&sim, &hud, NULL, 1.0f / 60);
         if (sim.state == GS_POINT_OVER && sim.state_time_ms + 500 <= sim.time_ms) { write_ppm(dir, 9000 + i); break; }
     }
     // A remote-controlled server waiting to serve (the HUD prompt)
@@ -90,8 +90,16 @@ int main(int argc, char **argv)
     hud.connected[0] = true;
     hud.last_swing_dps[0] = 1236;
     sim_init(&sim, is_controlled, mulberry32);
-    for (int i = 0; i < 90; i++) { sim_step(&sim); sim.n_events = 0; render_frame(&sim, &hud, 1.0f / 60); }
+    for (int i = 0; i < 90; i++) { sim_step(&sim); sim.n_events = 0; render_frame(&sim, &hud, NULL, 1.0f / 60); }
     write_ppm(dir, 9999);
+    // Racket tracking: P1's racket held up and toward the net, face to the
+    // left; P2's pointing to their right with the face up
+    racket_override_t held[2] = {
+        { 1, { 0, 0.7f, 0.714f }, { -1, 0, 0 } },
+        { 1, { -1, 0, 0 }, { 0, 0, 1 } },
+    };
+    for (int i = 0; i < 20; i++) render_frame(&sim, &hud, held, 1.0f / 60);
+    write_ppm(dir, 9998);
     return 0;
 }
 // ################### END AI-GENERATED CODE ###################

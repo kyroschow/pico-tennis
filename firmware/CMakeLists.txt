@@ -4,6 +4,10 @@
 #                       VGA drawing and DAC sound
 #   tennis_remote_p1/2  Pico W: MPU6050 + serve button + haptic motor, UDP
 #
+# Every image lands in build/firmware/<target>.elf, so VS Code's Run/Flash/
+# Debug work the same way for all three: pick the target in the CMake status
+# bar (tools/load.sh knows which chip each one is).
+#
 # The two kinds of board need different PICO_BOARD settings, and the SDK
 # allows one per build directory. So the main build (build/, pico_w, what VS
 # Code configures) builds the remotes, and builds the console in a nested
@@ -46,6 +50,7 @@ if (PICO_PLATFORM MATCHES "rp2350")
     target_sources(tennis_console PRIVATE
             ${CMAKE_CURRENT_LIST_DIR}/console/console.c
             ${CMAKE_CURRENT_LIST_DIR}/console/render.c
+            ${CMAKE_CURRENT_LIST_DIR}/console/racket_track.c
             ${CMAKE_CURRENT_LIST_DIR}/console/sound.c
             ${CMAKE_CURRENT_LIST_DIR}/console/VGA/vga16_graphics_v3.c
             ${CMAKE_CURRENT_LIST_DIR}/console/dhcpserver/dhcpserver.c
@@ -97,6 +102,7 @@ else()
         target_sources(${TARGET} PRIVATE
                 ${CMAKE_CURRENT_LIST_DIR}/remote/remote.c
                 ${CMAKE_CURRENT_LIST_DIR}/remote/mpu6050.c
+                ${CMAKE_CURRENT_LIST_DIR}/remote/imu_filter.c
                 )
 
         target_include_directories(${TARGET} PRIVATE
@@ -130,10 +136,25 @@ else()
     tennis_remote(tennis_remote_p1 1)
     tennis_remote(tennis_remote_p2 2)
 
+    # For VS Code's one debug config (.vscode/launch.json), keyed by the build
+    # target picked in the status bar: next to each image, an OpenOCD target
+    # file and the chip's register map (SVD)
+    function(tennis_debug_files TARGET CHIP)
+        string(TOUPPER ${CHIP} CHIP_UPPER)
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.openocd.cfg "source [find target/${CHIP}.cfg]\n")
+        configure_file(${PICO_SDK_PATH}/src/${CHIP}/hardware_regs/${CHIP_UPPER}.svd
+                       ${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.svd COPYONLY)
+    endfunction()
+    tennis_debug_files(tennis_remote_p1 rp2040)
+    tennis_debug_files(tennis_remote_p2 rp2040)
+    tennis_debug_files(tennis_console rp2350)
+
     # ======================== console, nested pico2_w build ========================
+    # internal_console_build runs the nested build; tennis_console (below) is
+    # the one to pick in VS Code: it also copies the images next to the remotes'.
     include(ExternalProject)
     set(TENNIS_CONSOLE_BUILD ${CMAKE_BINARY_DIR}/console-pico2w)
-    ExternalProject_Add(tennis_console_pico2w
+    ExternalProject_Add(internal_console_build
             SOURCE_DIR ${CMAKE_SOURCE_DIR}
             BINARY_DIR ${TENNIS_CONSOLE_BUILD}
             CMAKE_GENERATOR ${CMAKE_GENERATOR}
@@ -163,7 +184,7 @@ else()
                     -DIN2=${TENNIS_CONSOLE_BUILD}/compile_commands.json
                     -DOUT=${CMAKE_BINARY_DIR}/merged/compile_commands.json
                     -P ${CMAKE_CURRENT_LIST_DIR}/cmake/merge_compile_commands.cmake
-            DEPENDS tennis_console_pico2w
+            DEPENDS internal_console_build
             COMMENT "Console (Pico 2 W) images -> build/firmware/"
             )
 endif()

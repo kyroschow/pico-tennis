@@ -2,55 +2,31 @@
     "version": "0.2.0",
     "configurations": [
         {
-            // Debugs whichever target is selected in the CMake status bar.
+            // Debugs the target picked in the CMake status bar (tennis_console,
+            // tennis_remote_p1 or tennis_remote_p2) with the Debug Probe. The build
+            // writes each target's OpenOCD chip file and register map next to its
+            // image (firmware/CMakeLists.txt), so this works for both chips.
             "name": "Pico Debug (Cortex-Debug)",
             "cwd": "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-            "executable": "${command:cmake.launchTargetPath}",
+            "executable": "${workspaceFolder}/build/firmware/${command:cmake.buildTargetName}.elf",
             "request": "launch",
             "type": "cortex-debug",
             "servertype": "openocd",
             "serverpath": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
             "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
             "debuggerArgs": ["-ex", "set debug-file-directory /debug"],
-            "device": "${command:raspberry-pi-pico.getChipUppercase}",
             "configFiles": [
                 "interface/cmsis-dap.cfg",
-                "target/${command:raspberry-pi-pico.getTarget}.cfg"
+                "${workspaceFolder}/build/firmware/${command:cmake.buildTargetName}.openocd.cfg"
             ],
-            "svdFile": "${userHome}/.pico-sdk/sdk/2.3.0/src/${command:raspberry-pi-pico.getChip}/hardware_regs/${command:raspberry-pi-pico.getChipUppercase}.svd",
+            "svdFile": "${workspaceFolder}/build/firmware/${command:cmake.buildTargetName}.svd",
             "runToEntryPoint": "main",
+            "preLaunchTask": "Compile Project",
             // Fix for no_flash binaries, where monitor reset halt doesn't do what is expected
             // Also works fine for flash binaries
             "overrideLaunchCommands": [
                 "monitor reset init",
-                "load \"${command:cmake.launchTargetPath}\""
-            ],
-            "openOCDLaunchCommands": [
-                "adapter speed 5000"
-            ]
-        },
-        {
-            // The console (Pico 2 W), from the nested build
-            "name": "Console Debug (Pico 2 W)",
-            "cwd": "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-            "executable": "${workspaceFolder}/build/firmware/tennis_console.elf",
-            "request": "launch",
-            "type": "cortex-debug",
-            "servertype": "openocd",
-            "serverpath": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
-            "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
-            "debuggerArgs": ["-ex", "set debug-file-directory /debug"],
-            "device": "RP2350",
-            "configFiles": [
-                "interface/cmsis-dap.cfg",
-                "target/rp2350.cfg"
-            ],
-            "svdFile": "${userHome}/.pico-sdk/sdk/2.3.0/src/rp2350/hardware_regs/RP2350.svd",
-            "runToEntryPoint": "main",
-            "preLaunchTask": "Compile Console (Pico 2 W)",
-            "overrideLaunchCommands": [
-                "monitor reset init",
-                "load \"${workspaceFolder}/build/firmware/tennis_console.elf\""
+                "load \"${workspaceFolder}/build/firmware/${command:cmake.buildTargetName}.elf\""
             ],
             "openOCDLaunchCommands": [
                 "adapter speed 5000"
@@ -59,19 +35,18 @@
         {
             "name": "Pico Debug (Cortex-Debug with external OpenOCD)",
             "cwd": "${workspaceFolder}",
-            "executable": "${command:cmake.launchTargetPath}",
+            "executable": "${workspaceFolder}/build/firmware/${command:cmake.buildTargetName}.elf",
             "request": "launch",
             "type": "cortex-debug",
             "servertype": "external",
             "gdbTarget": "localhost:3333",
             "gdbPath": "${command:raspberry-pi-pico.getGDBPath}",
             "debuggerArgs": ["-ex", "set debug-file-directory /debug"],
-            "device": "${command:raspberry-pi-pico.getChipUppercase}",
-            "svdFile": "${userHome}/.pico-sdk/sdk/2.3.0/src/${command:raspberry-pi-pico.getChip}/hardware_regs/${command:raspberry-pi-pico.getChipUppercase}.svd",
+            "svdFile": "${workspaceFolder}/build/firmware/${command:cmake.buildTargetName}.svd",
             "runToEntryPoint": "main",
             "overrideLaunchCommands": [
                 "monitor reset init",
-                "load \"${command:cmake.launchTargetPath}\""
+                "load \"${workspaceFolder}/build/firmware/${command:cmake.buildTargetName}.elf\""
             ]
         }
     ]

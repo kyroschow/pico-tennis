@@ -41,7 +41,8 @@ Regions between the BEGIN/END AI-GENERATED CODE banners were written by
 Claude Code (Anthropic, Claude Opus 5.5): first on 2026-10-31 for the
 original Pico 2 W console, then on 2026-11-19 when the console moved back
 from the web page to the Pico 2 W (the game in firmware/game/, drawing in
-render.c), and later that day the link diagnostics (the timestamped log).
+render.c), and later that day the link diagnostics (the timestamped log)
+and the racket tracking (racket_track.c: the racket follows the remote).
 
 Code OUTSIDE the banners is Hunter Adams' VGA animation demo (frame sync,
 core 1 launch, includes) and the pico-examples access_point demo (access
@@ -81,6 +82,9 @@ from VGA_Graphics/Animation_Demo.
 #include "tennis_net.h"
 #include "sim.h"
 #include "render.h"
+#include "racket_track.h"
+#include "racket_mount.h"
+#include "pico/sync.h"
 #include "sound.h"
 
 #define FRAME_GPIO      3       // high while core 1 steps the game and draws a frame
@@ -129,6 +133,22 @@ static queue_t input_queue;
 // Haptic requests, core 1 -> core 0 (lwIP stays on core 0): the player, 0 or 1
 static queue_t haptic_queue;
 
+// The latest PKT_POSE per player, core 0 -> core 1, behind a spin lock (a
+// quaternion is four floats, so a plain copy could tear)
+typedef struct {
+    bool     fresh;          // not yet taken by core 1
+    quat_t   q;
+    uint16_t flags;
+    float    max_gyro_dps;
+    uint32_t rx_ms;
+} pose_in_t;
+static pose_in_t pose_in[2];
+static critical_section_t pose_lock;
+
+// Racket tracking (core 1), and a summary of it for the status line
+static racket_track_t trackers[2];
+static volatile int track_pct[2] = { 0, 0 }, track_heading[2] = { 0, 0 };
+
 // ==================================================
 // === networking (core 0)
 // ==================================================
@@ -140,7 +160,8 @@ typedef struct {
     ip_addr_t addr;
 } rx_entry_t;
 
-#define RX_RING_SIZE 16
+// Up to ~110 packets/s per remote (100 poses, 10 heartbeats)
+#define RX_RING_SIZE 32
 static rx_entry_t rx_ring[RX_RING_SIZE];
 static volatile uint32_t rx_head = 0, rx_tail = 0;
 static uint32_t rx_dropped = 0;       // ring full
@@ -297,6 +318,18 @@ static PT_THREAD (protothread_net(struct pt *pt))
             if (!rebooted && delta > 1 && delta < 128) rx_lost[p] += delta - 1;
             rx_packets[p]++;
 
+            if (e->pkt.type == PKT_POSE) {
+                float q[4], max_gyro;
+                uint16_t flags;
+                pose_unpack(&e->pkt, q, &max_gyro, &flags);
+                critical_section_enter_blocking(&pose_lock);
+                pose_in[p].q = (quat_t){ q[0], q[1], q[2], q[3] };
+                pose_in[p].flags = flags;
+                pose_in[p].max_gyro_dps = max_gyro;
+                pose_in[p].rx_ms = now_ms();
+                pose_in[p].fresh = true;
+                critical_section_exit(&pose_lock);
+            }
             if (e->pkt.type == PKT_SWING || e->pkt.type == PKT_BUTTON) {
                 input_event_t in = { e->pkt.type, (uint8_t)p, e->pkt.peak_dps, e->pkt.aim_dps };
                 queue_try_add(&input_queue, &in);
@@ -373,16 +406,20 @@ static PT_THREAD (protothread_status(struct pt *pt))
             memcpy(last_macs, macs, sizeof(macs));
         }
 
-        // Per remote: packets this second (10 heartbeats/s expected), lost this
-        // second (and since boot), and its RSSI
+        // Per remote: packets this second (110 expected: 100 poses, 10
+        // heartbeats), lost this second (and since boot), and its RSSI. Per
+        // racket: how much of it follows the remote (100% = all) and its
+        // heading (0 = toward the net).
         uint32_t frames = frame_count;
         LOG("%d sta; P1 %s %lu/s lost %lu (%lu) %d dBm; P2 %s %lu/s lost %lu (%lu) %d dBm; "
+            "racket P1 %d%% %+d deg, P2 %d%% %+d deg; "
             "rx ring max %lu dropped %lu; %lu fps, frame max %lu us, overruns %lu",
             count,
             remote_connected(0) ? "remote" : "auto", (unsigned long)(rx_packets[0] - last_packets[0]),
             (unsigned long)(rx_lost[0] - last_lost[0]), (unsigned long)rx_lost[0], link_info[0].rssi,
             remote_connected(1) ? "remote" : "auto", (unsigned long)(rx_packets[1] - last_packets[1]),
             (unsigned long)(rx_lost[1] - last_lost[1]), (unsigned long)rx_lost[1], link_info[1].rssi,
+            track_pct[0], track_heading[0], track_pct[1], track_heading[1],
             (unsigned long)rx_high_water, (unsigned long)rx_dropped,
             (unsigned long)(frames - last_frames), (unsigned long)frame_us_max, (unsigned long)frame_overruns);
         for (int p = 0; p < 2; p++) { last_packets[p] = rx_packets[p]; last_lost[p] = rx_lost[p]; }
@@ -439,8 +476,15 @@ static PT_THREAD (protothread_frame(struct pt *pt))
 
         input_event_t in;
         while (queue_try_remove(&input_queue, &in)) {
-            if (in.type == PKT_SWING) sim_on_swing(&sim, in.player, in.peak_dps, in.aim_dps);
-            else sim_on_button(&sim, in.player);
+            if (in.type == PKT_SWING) {
+                sim_on_swing(&sim, in.player, in.peak_dps, in.aim_dps);
+            } else {
+                // "Point at the screen and press serve": the racket's heading
+                // is now toward the net. Any press re-centres, even one the
+                // game ignores.
+                racket_track_snap(&trackers[in.player]);
+                sim_on_button(&sim, in.player);
+            }
         }
 
         acc_us += start - last_us;
@@ -453,13 +497,32 @@ static PT_THREAD (protothread_frame(struct pt *pt))
             acc_us -= step_us;
         }
 
+        // Racket tracking: take any new poses, then each player's racket as
+        // their remote holds it, and how much of the drawn racket that is
+        pose_in_t poses[2];
+        critical_section_enter_blocking(&pose_lock);
+        for (int p = 0; p < 2; p++) { poses[p] = pose_in[p]; pose_in[p].fresh = false; }
+        critical_section_exit(&pose_lock);
+        racket_override_t rackets[2];
+        uint32_t now = now_ms();
+        for (int p = 0; p < 2; p++) {
+            if (poses[p].fresh)
+                racket_track_pose(&trackers[p], poses[p].q, poses[p].flags, poses[p].max_gyro_dps, poses[p].rx_ms);
+            qvec_t d, n;
+            rackets[p].weight = racket_track_update(&trackers[p], p, now, dt_s, &d, &n);
+            rackets[p].dir = (vec3_t){ d.x, d.y, d.z };
+            rackets[p].normal = (vec3_t){ n.x, n.y, n.z };
+            track_pct[p] = (int)(rackets[p].weight * 100);
+            track_heading[p] = (int)racket_track_heading_deg(&trackers[p]);
+        }
+
         hud_status_t hud;
         for (int p = 0; p < 2; p++) {
             hud.connected[p] = remote_connected(p);
             hud.last_swing_dps[p] = remote_last_swing_dps[p];
         }
         hud.stations = ap_stations;
-        render_frame(&sim, &hud, dt_s);
+        render_frame(&sim, &hud, rackets, dt_s);
 
         uint32_t us = (uint32_t)(time_us_64() - start);
         if (us > frame_us_max) frame_us_max = us;
@@ -513,6 +576,9 @@ int main(){
   gpio_put(FRAME_GPIO, 0);
   queue_init(&input_queue, sizeof(input_event_t), 16);
   queue_init(&haptic_queue, sizeof(uint8_t), 8);
+  critical_section_init(&pose_lock);
+  racket_track_init(&trackers[0], (quat_t)RACKET_MOUNT_P1);
+  racket_track_init(&trackers[1], (quat_t)RACKET_MOUNT_P2);
   srand(time_us_32());
   sim_init(&sim, remote_connected, rand01);
   render_init();

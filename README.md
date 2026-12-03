@@ -27,17 +27,22 @@ remotes (Pico W) --WiFi/UDP: swings, serve, heartbeats--> console (Pico 2 W) -->
 1. Open this folder. CMake Tools configures `build/` for `PICO_BOARD=pico_w` (the
    remotes). The console builds inside it, in `build/console-pico2w/`, for
    `pico2_w`.
-2. **Remotes:** pick `tennis_remote_p1` or `tennis_remote_p2` in the CMake status
-   bar, press **F7**, and run the **Run Project** task. The board must be in BOOTSEL
-   (double-tap reset) unless it's running our firmware already.
-3. **Console:** run the **Run Console (Pico 2 W)** task, or **Flash Console** with
-   the Debug Probe. Debug it with the **Console Debug (Pico 2 W)** launch config.
+2. Pick the target in the CMake status bar: `tennis_console`, `tennis_remote_p1` or
+   `tennis_remote_p2`. Then, the same for all three:
+   - **F7** builds it.
+   - **Run Project** loads it over USB.
+   - **Flash** loads it with the Debug Probe.
+   - **F5** debugs it.
+
+   `tools/load.sh` knows which chip each target is. A board already running our
+   firmware is rebooted into BOOTSEL by picotool; otherwise hold BOOTSEL while
+   plugging it in.
 
 From a terminal:
 
 ```
 cmake -B build -G Ninja && cmake --build build     # all three
-picotool load -fx build/firmware/tennis_console.elf
+tools/load.sh tennis_console        # or tennis_remote_p1 / _p2; add "swd" for the Debug Probe
 firmware/test/run.sh                               # the game's tests, on the laptop
 ```
 

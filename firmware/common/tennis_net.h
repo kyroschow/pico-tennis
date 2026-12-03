@@ -12,7 +12,7 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 2026-10-31 while setting up the project skeleton. On 2026-11-19 Claude Code
 grew the packet to 20 bytes (aim_dps, peak_mg) for the accelerometer swing
 detector, and added the AP channel, the faster heartbeat, event resends and
-the heartbeat's diagnostic fields.
+the heartbeat's diagnostic fields, and PKT_POSE.
 */
 
 // ################## BEGIN AI-GENERATED CODE ##################
@@ -45,6 +45,7 @@ enum tennis_pkt_type {
     PKT_HEARTBEAT = 1, // sent every HEARTBEAT_MS so the page knows the remote is alive
     PKT_SWING     = 2, // a swing was detected; see the swing fields below
     PKT_BUTTON    = 3, // serve button pressed
+    PKT_POSE      = 4, // the remote's orientation, POSE_HZ times a second (layout below)
     // console -> remote
     PKT_HAPTIC    = 10 // buzz the motor for duration_ms
 };
@@ -100,6 +101,47 @@ _Static_assert(sizeof(tennis_pkt_t) == 20, "tennis_pkt_t must stay 20 bytes");
 #define TENNIS_RESET_DEBUG    0x04  // debugger or picotool reset
 #define TENNIS_RESET_WATCHDOG 0x08  // watchdog (also how picotool -x starts a new image)
 #define TENNIS_RESET_BROWNOUT 0x10  // brownout detector (RP2350 only; RP2040 reports it as POWER)
+
+// A POSE carries the remote's orientation from its Mahony filter
+// (remote/imu_filter.c) in the same 20 bytes:
+//   remote_ms   the remote's clock at the IMU sample the pose is from
+//   peak_dps    qw  \
+//   duration_ms qx   | unit quaternion, board -> world (z up, heading
+//   pitch_cdeg  qy   | arbitrary), each times 16384 (Q14)
+//   roll_cdeg   qz  /
+//   aim_dps     largest |gyro| since the previous pose, deg/s
+//   peak_mg     POSE_* flags (below)
+// POSE flags
+#define POSE_BIAS_VALID   0x01  // the gyro bias has been measured (a still second)
+#define POSE_STILL        0x02  // |gyro| under 20 deg/s for the last 0.5 s
+#define POSE_SWING_ACTIVE 0x04  // the swing detector is inside a swing
+#define POSE_GYRO_CLIPPED 0x08  // a gyro axis hit full scale since the last pose
+#define POSE_ACCEL_GATED  0x10  // most samples since the last pose had no gravity correction
+#define POSE_IMU_DOWN     0x20  // the IMU isn't being read (power cycle, not answering)
+#define POSE_HZ          100
+#define POSE_TIMEOUT_MS  250   // the console falls back to the auto stroke after this long without one
+#define POSE_Q14         16384.0f
+
+static inline void pose_pack(tennis_pkt_t *pkt, float qw, float qx, float qy, float qz,
+                             float max_gyro_dps, uint16_t flags)
+{
+    pkt->peak_dps = (int16_t)(qw * POSE_Q14);
+    pkt->duration_ms = (uint16_t)(int16_t)(qx * POSE_Q14);
+    pkt->pitch_cdeg = (int16_t)(qy * POSE_Q14);
+    pkt->roll_cdeg = (int16_t)(qz * POSE_Q14);
+    pkt->aim_dps = (int16_t)(max_gyro_dps > 32767 ? 32767 : max_gyro_dps);
+    pkt->peak_mg = flags;
+}
+
+static inline void pose_unpack(const tennis_pkt_t *pkt, float q[4], float *max_gyro_dps, uint16_t *flags)
+{
+    q[0] = pkt->peak_dps / POSE_Q14;
+    q[1] = (int16_t)pkt->duration_ms / POSE_Q14;
+    q[2] = pkt->pitch_cdeg / POSE_Q14;
+    q[3] = pkt->roll_cdeg / POSE_Q14;
+    *max_gyro_dps = pkt->aim_dps;
+    *flags = pkt->peak_mg;
+}
 
 #endif
 // ################### END AI-GENERATED CODE ###################

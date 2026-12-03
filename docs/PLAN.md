@@ -94,9 +94,10 @@ The SDK allows one `PICO_BOARD` per build directory.
 - **Nested build:** `firmware/CMakeLists.txt` builds the console in
   `build/console-pico2w/` (`pico2_w`) through `ExternalProject`, and copies its
   images to `build/firmware/`. So `cmake --build build` builds all three.
-- **VS Code:** **Run/Flash Console (Pico 2 W)** tasks and a **Console Debug** launch
-  config load `build/firmware/tennis_console.elf`. The console isn't a CMake launch
-  target, so **Run Project** only covers the remotes.
+- **VS Code:** one flow for all three. Every image lands in
+  `build/firmware/<target>.elf`, and **Run Project**, **Flash** and the debug config
+  are keyed on the build target picked in the status bar (`tools/load.sh` maps it to
+  its chip). The build writes per-target OpenOCD and SVD files for the debugger.
 - **Editor:** a merged compile database (`build/merged/`, used by
   `.vscode/c_cpp_properties.json` and `.clangd`) covers both builds.
 - **Flashing:** the console now uses SDK USB stdio, which includes the reset

@@ -25,10 +25,19 @@ typedef struct {
     int  stations;          // stations on the access point
 } hud_status_t;
 
+// A player's racket as their remote holds it (racket_track.c): its long axis
+// and string normal in the game frame, and how much of the drawn racket it is
+// (0 = the auto stroke .. 1 = all the remote)
+typedef struct {
+    float  weight;
+    vec3_t dir, normal;
+} racket_override_t;
+
 void render_init(void);
 // Draw one frame into the current draw buffer. dt_s is the time since the
 // last frame, for the camera's and the racket side's smoothing.
-void render_frame(const sim_t *s, const hud_status_t *hud, float dt_s);
+// `rackets` may be NULL: both players play the auto stroke.
+void render_frame(const sim_t *s, const hud_status_t *hud, const racket_override_t rackets[2], float dt_s);
 
 #endif
 // ################### END AI-GENERATED CODE ###################

@@ -22,12 +22,15 @@ builds all three. The images are `build/firmware/<target>.uf2/.elf`.
   by the `tennis_console` target through `ExternalProject`. Its images are copied
   next to the remotes'.
 
-In VS Code:
-- **Remotes:** pick the remote in the CMake status bar, press **F7**, and run the
-  **Run Project** task.
-- **Console:** use the **Run Console (Pico 2 W)** / **Flash Console (Pico 2 W)**
-  tasks, or the **Console Debug (Pico 2 W)** launch config. The console isn't a
-  CMake launch target, so **Run Project** can't load it.
+In VS Code, every image ends up at `build/firmware/<target>.elf`, so all three
+work the same way:
+1. Pick the target in the CMake status bar.
+2. Press **F7** to build it.
+3. Run **Run Project** (USB) or **Flash** (Debug Probe), or press **F5** to debug.
+
+`tools/load.sh <target> [usb|swd]` does the loading and knows each target's chip.
+The build writes each target's OpenOCD chip file and register map next to its
+image, for the debugger.
 
 **Tests on the laptop:** `test/run.sh`.
 - With no arguments it runs the game tests.
@@ -114,6 +117,32 @@ Once a second, the console prints:
   the IMU dashboard (below). Core 0 runs WiFi. Swings cross between the cores
   through a `queue_t`. Core 1 starts before the WiFi join, so the IMU and the
   dashboard work with no console running.
+
+## The racket follows the remote
+
+Each remote works out its orientation (`remote/imu_filter.c`, a Mahony filter at
+1 kHz) and sends it 100 times a second (`PKT_POSE`). The console draws that
+player's racket pointing the same way (`console/racket_track.c`).
+
+1. **Mount the board.** Run `python3 tools/mount_cal.py /dev/cu.usbmodemXXXX` with
+   the remote plugged in, and paste the line it prints into
+   `console/racket_mount.h`. The default assumes the board's y runs along the
+   handle toward the head and its z points out of the front face. Redo it if the
+   board moves.
+2. **Hold the remote still for a second** after it starts. That measures the
+   gyro's offset, and a short buzz says tracking is ready. Until then, and
+   whenever its poses stop, the racket plays the auto stroke.
+3. **Point at the screen and press serve** to re-centre the heading. The MPU6050
+   has no compass, so heading drifts. It also re-centres slowly by itself while
+   the remote is held still.
+
+The log lines to check:
+- **Remote:** `IMU ISR max N us`, the filter's cost. It must stay well under
+  1000 µs.
+- **Console:**
+  - packets/s per remote: about 110, which is 100 poses plus 10 heartbeats;
+  - `racket P1 100% +5 deg`: how much of the racket follows the remote, and its
+    heading (0 = toward the net).
 
 ## Watch the IMU during a swing
 

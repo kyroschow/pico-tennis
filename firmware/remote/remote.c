@@ -60,7 +60,9 @@ imu_init(), and its PWM configuration into imu_irq_start(), both unchanged.
 
 Later on 2026-11-19 Claude Code added the link diagnostics: timestamped WiFi
 events, the reset cause, the heartbeat's diagnostic fields, and a once-a-second
-summary of failed sends in place of the demo's printf on every failure.
+summary of failed sends in place of the demo's printf on every failure; and
+the racket tracking: the Mahony filter (imu_filter.c) in place of the
+complementary filter in the ISR, and PKT_POSE at POSE_HZ.
 
 The complementary filter follows the form used in Lab 3.
 */
@@ -90,6 +92,9 @@ The complementary filter follows the form used in Lab 3.
 // Include custom libraries
 #include "connect.h"
 #include "mpu6050.h"
+// ################## BEGIN AI-GENERATED CODE ##################
+#include "imu_filter.h"
+// ################### END AI-GENERATED CODE ###################
 #include "tennis_net.h"
 #include "pt_cornell_rp2040_v1_4.h"
 
@@ -131,8 +136,9 @@ The complementary filter follows the form used in Lab 3.
 // After switching the IMU's supply on, wait this long before talking to it
 #define IMU_POWER_UP_MS 100
 
-// Complementary filter weight on the gyro (Lab 3 used 0.999 at 1 kHz)
-#define GYRO_WEIGHT 0.999f
+// The orientation filter (imu_filter.c) runs on every 1 kHz sample; every
+// POSE_DECIMATE-th sample it publishes a pose for core 0 to send (POSE_HZ)
+#define POSE_DECIMATE (1000 / POSE_HZ)
 
 // IMU dashboard (web/imu.html): low-passed accel and gyro streamed over USB.
 // The low-pass is Lab 3's first-order filter, x += (raw - x) >> shift, run on
@@ -149,9 +155,26 @@ The complementary filter follows the form used in Lab 3.
 fix15 acceleration[3], gyro[3];
 
 // ################## BEGIN AI-GENERATED CODE ##################
-// Orientation from the complementary filter, degrees. Written by the core 1
-// ISR, read by core 0 (a 32-bit float store/load can't tear).
+// Pitch and roll from the orientation filter, degrees, for heartbeats and
+// swing packets. Worked out by core 0 from each pose (a 32-bit float
+// store/load can't tear).
 volatile float pitch_deg = 0, roll_deg = 0 ;
+
+// The orientation filter's state: core 1's ISR only
+static imu_filter_t imu_f ;
+// The latest pose, from the ISR (core 1) to the send thread (core 0) through a
+// sequence counter: odd while the ISR is writing, so a reader that sees it
+// odd, or changed by the time it's done copying, tries again
+typedef struct {
+    quat_t   q ;
+    uint32_t sample_ms ;
+    float    max_gyro_dps ;
+    uint16_t flags ;
+} pose_snap_t ;
+static volatile uint32_t pose_seq = 0 ;
+static pose_snap_t pose_snap ;
+// Longest ISR run this second, us (the budget is the 1000 us period)
+static volatile uint32_t isr_us_max = 0 ;
 // Latest total acceleration (g) and gyro X (deg/s), for the printout
 volatile float accel_mag_g = 0, gyro_x_dps = 0 ;
 // Set by core 1 once the MPU6050 has answered its init writes; stays false if
@@ -304,6 +327,9 @@ void on_pwm_wrap() {
     // Clear the interrupt flag that brought us here
     pwm_clear_irq(pwm_gpio_to_slice_num(5));
     gpio_put(ISR_GPIO, 1) ;
+    // ################## BEGIN AI-GENERATED CODE ##################
+    uint32_t isr_start_us = time_us_32() ;
+    // ################### END AI-GENERATED CODE ###################
 
     // Read the IMU
     // NOTE! This is in 15.16 fixed point. Accel in g's, gyro in deg/s
@@ -312,23 +338,34 @@ void on_pwm_wrap() {
     mpu6050_read_raw(acceleration, gyro);
 
     // ################## BEGIN AI-GENERATED CODE ##################
-    // The RP2040's Cortex-M0+ has no FPU, so these floats (atan2f and sqrtf
-    // especially) run in software. Measure this ISR on ISR_GPIO; if it takes
-    // more than about half the 1 ms period, move the angle math out of the ISR
-    // or to fix15 (PLAN.md, remotes checklist).
+    // The RP2040's Cortex-M0+ has no FPU, so these floats run in software.
+    // The status line reports this ISR's longest run each second (and
+    // ISR_GPIO shows it on a scope); it must stay well under the 1 ms period.
     float ax = fix2float15(acceleration[0]) ;
     float ay = fix2float15(acceleration[1]) ;
     float az = fix2float15(acceleration[2]) ;
     float gx = fix2float15(gyro[0]) ;
     float gy = fix2float15(gyro[1]) ;
+    float gz = fix2float15(gyro[2]) ;
 
-    // Complementary filter: integrate the gyro, and pull slowly toward the
-    // gravity direction from the accelerometer. Check the signs by tilting the
-    // board slowly: the gyro and accel terms must move the angle the same way.
-    float pitch_accel = atan2f(-ax, sqrtf(ay*ay + az*az)) * (180.0f / (float)M_PI) ;
-    float roll_accel  = atan2f(ay, az) * (180.0f / (float)M_PI) ;
-    pitch_deg = GYRO_WEIGHT * (pitch_deg + gy * IMU_DT) + (1.0f - GYRO_WEIGHT) * pitch_accel ;
-    roll_deg  = GYRO_WEIGHT * (roll_deg  + gx * IMU_DT) + (1.0f - GYRO_WEIGHT) * roll_accel ;
+    // Orientation: a Mahony filter (imu_filter.c), replacing the pitch/roll
+    // complementary filter. Every POSE_DECIMATE-th sample, publish a pose.
+    imu_filter_update(&imu_f, ax, ay, az, gx, gy, gz, IMU_DT) ;
+    static int pose_count = 0 ;
+    if (++pose_count >= POSE_DECIMATE && imu_f.started) {
+        pose_count = 0 ;
+        float max_gyro ;
+        uint16_t flags = imu_filter_take_flags(&imu_f, &max_gyro) ;
+        if (swing_state == SWING_ACTIVE) flags |= POSE_SWING_ACTIVE ;
+        pose_seq++ ;   // odd: writing
+        __dmb() ;
+        pose_snap.q = imu_f.q ;
+        pose_snap.sample_ms = to_ms_since_boot(get_absolute_time()) ;
+        pose_snap.max_gyro_dps = max_gyro ;
+        pose_snap.flags = flags ;
+        __dmb() ;
+        pose_seq++ ;   // even: done
+    }
 
     float accel_mag = sqrtf(ax*ax + ay*ay + az*az) ;
     accel_mag_g = accel_mag ;
@@ -353,6 +390,8 @@ void on_pwm_wrap() {
         }
         if (!queue_try_add(&dash_queue, &s)) dash_dropped++ ;
     }
+    uint32_t isr_us = time_us_32() - isr_start_us ;
+    if (isr_us > isr_us_max) isr_us_max = isr_us ;
     // ################### END AI-GENERATED CODE ###################
 
     gpio_put(ISR_GPIO, 0) ;
@@ -444,10 +483,46 @@ static PT_THREAD (protothread_send(struct pt *pt))
     static tennis_pkt_t pkt, event ;
     static int sends ;
     static bool have_event ;
+    static uint32_t pose_seq_sent = 0 ;
+    static bool bias_announced = false ;
 
     while (1) {
-        PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event ||
+        PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event || pose_seq != pose_seq_sent ||
                            to_ms_since_boot(get_absolute_time()) >= next_heartbeat_ms) ;
+
+        // A new pose from the ISR: copy it (retrying if the ISR wrote it
+        // meanwhile) and send it
+        uint32_t seq_now = pose_seq ;
+        if (seq_now != pose_seq_sent && !(seq_now & 1)) {
+            pose_snap_t snap ;
+            uint32_t s1, s2 ;
+            do {
+                s1 = pose_seq ;
+                __dmb() ;
+                snap = pose_snap ;
+                __dmb() ;
+                s2 = pose_seq ;
+            } while ((s1 & 1) || s1 != s2) ;
+            pose_seq_sent = s2 ;
+            float p, r ;
+            imu_filter_pitch_roll(snap.q, &p, &r) ;
+            pitch_deg = p ;
+            roll_deg = r ;
+            memset(&pkt, 0, sizeof(pkt)) ;
+            pkt.type = PKT_POSE ;
+            pkt.remote_ms = snap.sample_ms ;
+            pose_pack(&pkt, snap.q.w, snap.q.x, snap.q.y, snap.q.z, snap.max_gyro_dps, snap.flags) ;
+            stamp_packet(&pkt) ;
+            send_packet(&pkt) ;
+            // The first still second measures the gyro bias: the racket shows
+            // the remote's real direction from here on. Buzz to say so.
+            if ((snap.flags & POSE_BIAS_VALID) && !bias_announced) {
+                bias_announced = true ;
+                LOG("gyro bias measured: racket tracking ready") ;
+                gpio_put(HAPTIC_PIN, 1) ;
+                add_alarm_in_ms(150, haptic_off, NULL, true) ;
+            }
+        }
 
         have_event = false ;
         if (queue_try_remove(&swing_queue, &event)) {
@@ -558,16 +633,17 @@ static PT_THREAD (protothread_print(struct pt *pt))
             if (cyw43_wifi_get_rssi(&cyw43_state, &rssi) == 0) link_rssi = rssi ;
             cyw43_arch_lwip_end() ;
             printf("[%7lu] P%d WiFi %s, RSSI %ld dBm, IP %s, sent %lu packets (%lu failed), "
-                   "longest heartbeat gap %lu ms, IMU %s (WHO_AM_I %d)\n",
+                   "longest heartbeat gap %lu ms, IMU ISR max %lu us, IMU %s (WHO_AM_I %d)\n",
                    (unsigned long)to_ms_since_boot(get_absolute_time()), PLAYER_ID,
                    link == CYW43_LINK_UP ? "up" : link == CYW43_LINK_JOIN ? "joined, no IP" :
                    link == CYW43_LINK_NOIP ? "no IP" : link == CYW43_LINK_BADAUTH ? "bad password" :
                    link == CYW43_LINK_NONET ? "network not found" : "down",
                    (long)rssi, ip4addr_ntoa(netif_ip_addr4(netif_default)),
                    (unsigned long)packets_sent, (unsigned long)packets_failed,
-                   (unsigned long)hb_max_gap_ms, imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; serve button retries)",
+                   (unsigned long)hb_max_gap_ms, (unsigned long)isr_us_max, imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; serve button retries)",
                    imu_who_am_i) ;
             hb_max_gap_ms = 0 ;
+            isr_us_max = 0 ;
         }
         // The dashboard plots these itself, so don't flood its log
         if (imu_ready && !dash_streaming) {
@@ -875,6 +951,7 @@ void core1_entry() {
     // ################## BEGIN AI-GENERATED CODE ##################
     // main() switched the IMU's supply on; give it time to start
     sleep_ms(IMU_POWER_UP_MS) ;
+    imu_filter_init(&imu_f) ;
     imu_init() ;
     // With no IMU there's nothing to sample. The serve button power-cycles
     // the IMU and tries again.

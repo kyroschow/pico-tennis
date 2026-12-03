@@ -272,7 +272,11 @@ static void draw_racket(const racket_pose_t *r)
     }
     if (!project(r->grip, &g, NULL) || !project(neck, &n, NULL)) return;
     thick_line(g, n, 3, FRAME_COLOR);
-    fill_convex(pts, OVAL_POINTS, STRINGS_COLOR);
+    // Seen edge-on, the strings would be a sliver: draw just the rim
+    vec3_t to_cam = v3(-center.x, cam_y - center.y, CAM_Z - center.z);
+    float dist = sqrtf(to_cam.x * to_cam.x + to_cam.y * to_cam.y + to_cam.z * to_cam.z);
+    float facing_cam = (r->normal.x * to_cam.x + r->normal.y * to_cam.y + r->normal.z * to_cam.z) / dist;
+    if (fabsf(facing_cam) > 0.15f) fill_convex(pts, OVAL_POINTS, STRINGS_COLOR);
     for (int i = 0; i < OVAL_POINTS; i++) {
         spt_t a = pts[i], b = pts[(i + 1) % OVAL_POINTS];
         thick_line(a, b, 2, FRAME_COLOR);
@@ -280,7 +284,32 @@ static void draw_racket(const racket_pose_t *r)
 }
 
 // Player p's racket this frame: the auto stroke toward their planned contact
-static racket_pose_t player_racket(const sim_t *s, int p, float dt_s)
+static vec3_t normalized(vec3_t v)
+{
+    float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    return n > 1e-6f ? v3(v.x / n, v.y / n, v.z / n) : v;
+}
+
+// Blend the auto stroke toward the remote's racket by o->weight: the racket
+// stays a spoke from the body center (the remote gives orientation, not position)
+static racket_pose_t blend_racket(racket_pose_t r, vec3_t center, const racket_override_t *o)
+{
+    float w = o->weight;
+    vec3_t dir = normalized(v3(r.dir.x + (o->dir.x - r.dir.x) * w, r.dir.y + (o->dir.y - r.dir.y) * w,
+                               r.dir.z + (o->dir.z - r.dir.z) * w));
+    vec3_t n = v3(r.normal.x + (o->normal.x - r.normal.x) * w, r.normal.y + (o->normal.y - r.normal.y) * w,
+                  r.normal.z + (o->normal.z - r.normal.z) * w);
+    // Keep the face at right angles to the long axis
+    float d = n.x * dir.x + n.y * dir.y + n.z * dir.z;
+    n = v3(n.x - d * dir.x, n.y - d * dir.y, n.z - d * dir.z);
+    if (n.x * n.x + n.y * n.y + n.z * n.z < 1e-6f) return r;   // degenerate mid-blend: keep the auto pose
+    r.dir = dir;
+    r.normal = normalized(n);
+    r.grip = add_scaled(center, dir, GRIP_FROM_CENTER_M);
+    return r;
+}
+
+static racket_pose_t player_racket(const sim_t *s, int p, const racket_override_t *o, float dt_s)
 {
     const mover_t *m = &s->players[p];
     float side = s->forehand[p] ? 1.0f : -1.0f;
@@ -294,7 +323,8 @@ static racket_pose_t player_racket(const sim_t *s, int p, float dt_s)
     float tau;
     bool has_tau = sim_swing_tau(s, p, &tau);
     angles_t a = swing_angles(has_tau, tau, contact_angles[p], s->volley_stroke[p]);
-    return racket_pose(p, center, grip_side[p], a);
+    racket_pose_t r = racket_pose(p, center, grip_side[p], a);
+    return o && o->weight > 0 ? blend_racket(r, center, o) : r;
 }
 
 static void draw_player(const sim_t *s, int p, const racket_pose_t *r)
@@ -347,7 +377,7 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
     // Prompt for a remote-controlled server, and who won the point: top, right
     // of the score box, above the far player
     if (s->state == GS_SERVE_WAIT && h->connected[s->server]) {
-        snprintf(text, sizeof(text), "P%d: swing or press serve", s->server + 1);
+        snprintf(text, sizeof(text), "P%d: point at the screen, press serve", s->server + 1);
         drawTextVGA437(148, 10, text, WHITE, BLACK);
     } else if (s->state == GS_POINT_OVER && s->last_winner >= 0) {
         snprintf(text, sizeof(text), "Point P%d", s->last_winner + 1);
@@ -365,7 +395,7 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
 // ==================================================
 typedef struct { float depth; int kind; int p; } drawable_t;   // kind 0 = player, 1 = ball
 
-void render_frame(const sim_t *s, const hud_status_t *h, float dt_s)
+void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t rackets_in[2], float dt_s)
 {
     if (dt_s > 0.25f) dt_s = 0.25f;
 
@@ -382,7 +412,7 @@ void render_frame(const sim_t *s, const hud_status_t *h, float dt_s)
     cam_sin = sinf(cam_tilt * DEG);
 
     racket_pose_t rackets[2];
-    for (int p = 0; p < 2; p++) rackets[p] = player_racket(s, p, dt_s);
+    for (int p = 0; p < 2; p++) rackets[p] = player_racket(s, p, rackets_in ? &rackets_in[p] : NULL, dt_s);
 
     // Every frame starts blank
     clearLowFrame(0, SURROUND_COLOR);

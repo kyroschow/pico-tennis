@@ -2,77 +2,38 @@
     "version": "2.0.0",
     "tasks": [
         {
-            // Builds whichever target is selected in the CMake status bar (build/, pico_w).
+            // Builds the target picked in the CMake status bar: tennis_console
+            // (Pico 2 W, built in a nested pico2_w build) or tennis_remote_p1/p2 (Pico W).
+            // Every image lands in build/firmware/<target>.elf.
             "label": "Compile Project",
             "type": "cmake",
             "command": "build",
+            "targets": ["${command:cmake.buildTargetName}"],
             "group": { "kind": "build", "isDefault": true },
             "presentation": { "reveal": "silent", "panel": "shared", "clear": true, "showReuseMessage": false },
             "problemMatcher": "$gcc"
         },
         {
-            // Load the selected target over USB. No debug probe needed; put the
-            // board in BOOTSEL (double-tap reset) first, unless it's already
-            // running firmware that picotool can reboot.
+            // Load the picked target over USB (tools/load.sh knows each target's chip).
+            // A board running our firmware is rebooted into BOOTSEL by picotool;
+            // otherwise double-tap reset (or hold BOOTSEL while plugging in) first.
             "label": "Run Project",
             "type": "process",
-            "command": "${env:HOME}/.pico-sdk/picotool/2.3.0/picotool/picotool",
-            "args": ["load", "${command:cmake.launchTargetPath}", "-fx"],
+            "command": "${workspaceFolder}/tools/load.sh",
+            "args": ["${command:cmake.buildTargetName}", "usb"],
             "dependsOn": "Compile Project",
             "presentation": { "reveal": "always", "panel": "shared", "clear": true, "showReuseMessage": false },
-            "problemMatcher": [],
-            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/picotool/2.3.0/picotool/picotool.exe" }
+            "problemMatcher": []
         },
         {
-            // Program the selected target over SWD with the Raspberry Pi Debug Probe.
+            // Program the picked target over SWD with the Raspberry Pi Debug Probe
             "label": "Flash",
             "type": "process",
-            "command": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
-            "args": [
-                "-s", "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-                "-f", "interface/cmsis-dap.cfg",
-                "-f", "target/${command:raspberry-pi-pico.getTarget}.cfg",
-                "-c", "adapter speed 5000; program \"${command:cmake.launchTargetPath}\" verify reset exit"
-            ],
+            "command": "${workspaceFolder}/tools/load.sh",
+            "args": ["${command:cmake.buildTargetName}", "swd"],
             "dependsOn": "Compile Project",
-            "problemMatcher": [],
-            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe" }
-        },
-        {
-            // The console is a Pico 2 W built in a nested build (firmware/CMakeLists.txt),
-            // so it isn't a launch target: these tasks build and load it by path.
-            "label": "Compile Console (Pico 2 W)",
-            "type": "cmake",
-            "command": "build",
-            "targets": ["tennis_console"],
-            "presentation": { "reveal": "silent", "panel": "shared", "clear": true, "showReuseMessage": false },
-            "problemMatcher": "$gcc"
-        },
-        {
-            // Load the console over USB (picotool reboots it into BOOTSEL itself)
-            "label": "Run Console (Pico 2 W)",
-            "type": "process",
-            "command": "${env:HOME}/.pico-sdk/picotool/2.3.0/picotool/picotool",
-            "args": ["load", "${workspaceFolder}/build/firmware/tennis_console.elf", "-fx"],
-            "dependsOn": "Compile Console (Pico 2 W)",
             "presentation": { "reveal": "always", "panel": "shared", "clear": true, "showReuseMessage": false },
-            "problemMatcher": [],
-            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/picotool/2.3.0/picotool/picotool.exe" }
-        },
-        {
-            // Program the console over SWD with the Debug Probe
-            "label": "Flash Console (Pico 2 W)",
-            "type": "process",
-            "command": "${userHome}/.pico-sdk/openocd/0.12.0+dev/openocd",
-            "args": [
-                "-s", "${userHome}/.pico-sdk/openocd/0.12.0+dev/scripts",
-                "-f", "interface/cmsis-dap.cfg",
-                "-f", "target/rp2350.cfg",
-                "-c", "adapter speed 5000; program \"${workspaceFolder}/build/firmware/tennis_console.elf\" verify reset exit"
-            ],
-            "dependsOn": "Compile Console (Pico 2 W)",
-            "problemMatcher": [],
-            "windows": { "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe" }
+            "problemMatcher": []
         },
         {
             // The C game's tests, on the laptop (no board needed)

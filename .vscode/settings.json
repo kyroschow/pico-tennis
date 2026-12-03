@@ -24,6 +24,9 @@
         "build": { "statusBarVisibility": "visible" },
         "buildTarget": { "statusBarVisibility": "visible" },
         "launch": { "statusBarVisibility": "hidden" },
+        // The launch target isn't used: Run Project, Flash and F5 all follow the
+        // build target (tools/load.sh, .vscode/launch.json)
+        "launchTarget": { "statusBarVisibility": "hidden" },
         "debug": { "statusBarVisibility": "hidden" },
         "variant": { "statusBarVisibility": "hidden" }
     },
