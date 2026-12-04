@@ -2,7 +2,7 @@
 
 Two handheld **remotes** (Pico W, RP2040: MPU6050 + serve button + haptic motor)
 send swings over WiFi (UDP) to the **console** (Pico 2 W, RP2350). The console
-is the access point, runs the game (`game/`, a C port of the web app's game),
+is the access point, runs the game (`game/`),
 draws it on VGA, plays sound through a DAC, and buzzes the hitter's remote.
 
 ## Targets
@@ -43,10 +43,9 @@ image, for the debugger.
 
 ```
 common/   tennis_net.h          SSID/password, UDP port, the 20-byte remote packet
-          web_proto.h, cobs.c/.h  the web version's USB link (unused by the console now)
           lwipopts*.h           lwIP options, from the WiFi/UDP demo
           pt_cornell_rp2040_v1_4.h  protothreads (Bruce Land)
-game/     physics, movement, sim, pose   the game in plain C: a port of web/src/game and web/src/pose.ts
+game/     physics, movement, sim, pose   the game in plain C (no SDK, so it also builds on the laptop)
 console/  console.c             access point, UDP from remotes, game loop (core 1), haptics
           render.c              VGA drawing: camera, court, net, players, rackets, ball, HUD
           sound.c/.h            DDS sound effects, from the Lab 1 DDS + MCP4822 code
@@ -146,8 +145,9 @@ The log lines to check:
 
 ## Watch the IMU during a swing
 
-Plug a remote into the laptop, run the web app (`cd web && npm run dev`), and
-open `http://localhost:5173/imu.html`. Click **Connect** and pick the remote's
+Plug a remote into the laptop, start the dashboard (`cd web && npm install && npm run dev`,
+or the **IMU dashboard (dev server)** task), and open `http://localhost:5173` in
+Chrome or Edge (Web Serial). Click **Connect** and pick the remote's
 port. Close any serial monitor on that port first. The page asks the remote to
 stream (`imu 1`), and the remote sends its low-passed accel and gyro readings at
 500 Hz as text lines on its USB serial port. The page plots them like the Lab 3
@@ -175,19 +175,8 @@ VGA plots: gyro on top, accel below, x/y/z in white/red/green.
   lines go to the USB driver only, since the UART at 115200 baud can't carry
   them.
 
-`web/imu.html?demo` plays synthetic swings, for working on the page without a
-remote.
-
-## Test without the web page
-
-```
-python3 -m pip install pyserial
-python3 tools/serial_dump.py /dev/cu.usbmodemXXXX --haptic-on-swing
-```
-
-Run this from the repo root. It prints every remote packet, the round-trip time
-once a second, and the console's hello log. With `--haptic-on-swing`, each swing
-buzzes the remote that made it. Close the web page and any serial monitor first.
+`http://localhost:5173/?demo` plays synthetic swings, for working on the page
+without a remote.
 
 ## When the console doesn't see a remote
 
@@ -209,19 +198,40 @@ Work from the WiFi link inward:
    - `IMU NOT RESPONDING` means check SDA (GP8), SCL (GP9), VCC (GP10), and GND.
      WiFi and heartbeats still work without the IMU. Pressing the serve button
      power-cycles the IMU and tries again (`IMU power-cycled: ready`).
-3. **What does the console say?** Each change in the access point's station list
-   is printed on the UART and sent to the page as a `LOG`. The page shows it as
-   `console: N station(s) on PicoTennis <MACs>`.
-   - **Station joined, but the page shows the player as `auto`:** the remote's
-     packets aren't arriving or aren't forwarded. Check the page's message
-     counter, or run `tools/serial_dump.py`.
+3. **What does the console say?** Open its USB serial port. Each change in the
+   access point's station list is logged as `AP stations: N <MACs>`, and every
+   dropout to `auto` is logged with its cause (see "Remotes dropping to auto").
+   - **Station joined, but the player shows as `auto`:** the remote's packets
+     aren't arriving. The console's log says whether they're lost on the air,
+     the remote isn't sending, or it rebooted.
    - **No station:** go back to step 2.
+
+## Remotes dropping to auto
+
+A player is `auto` (played by the game) whenever the console has heard nothing
+from their remote for `REMOTE_TIMEOUT_MS` (2 s). The station count only says a
+device joined the access point; it stays listed even when that remote can't
+send, so it can say "1 station" while a player is `auto`.
+
+The console logs each dropout (`P1 -> auto: nothing for 2000 ms`). When the
+remote is heard again, one line says why:
+
+| Log line | Cause |
+|---|---|
+| `P1 REBOOTED … reset cause: power-on/brownout` | The remote restarted; on battery, usually the supply dipping (haptic motor) |
+| `P1 silent N ms: K packets lost on the air (RSSI …)` | Radio loss: try another `TENNIS_AP_CHANNEL`, or move closer |
+| `P1 silent N ms with no packets missing` + `P1 says its heartbeat was N ms late` | The remote stopped sending (its core 0 was held up) |
+| `P1 says K of its sends failed` | The remote's WiFi dropped or it lost its IP address |
+| `console core 0 held up N ms` | The console itself stalled |
+
+The remote reports its RSSI, reset cause, heartbeat spacing and failed sends
+in every heartbeat, so this works for a remote on battery with no USB cable.
 
 ## First things to tune
 
 - `remote.c`: the swing detector's `ACCEL_START_G`, `ACCEL_END_G` and
-  `ACCEL_FAST_G` (full power), from Patrick's tests. In the web app,
-  `AIM_DEADBAND_DPS` and `HIT_ANGLE_DEG` (`web/src/game/constants.ts`). Check that
+  `ACCEL_FAST_G` (full power), from Patrick's tests. In the game,
+  `AIM_DEADBAND_DPS` and `HIT_ANGLE_DEG` (`game/game_const.h`). Check that
   a twist to the player's left reads positive gx once the board is in the
   handle. Use the IMU dashboard (above) while swinging.
 - `remote.c`: measure the IMU ISR on GPIO 2. The RP2040 has no FPU, so its
@@ -230,11 +240,9 @@ Work from the WiFi link inward:
 
 ## Gotchas
 
-- Only one program can hold the console's USB serial port: the page, the dump
-  tool, or a serial monitor.
+- Only one program can hold a board's USB serial port: the IMU dashboard, a
+  serial monitor, or `tools/mount_cal.py`.
 - The swing packet is sent when a swing *ends* (`detect_swing()`), which adds
   the swing's duration to input latency. See `docs/PLAN.md`, Caveats.
-- With USB stdio disabled, picotool can't reboot the console into BOOTSEL by
-  itself. Double-tap reset instead.
 - A `.uf2` built for the wrong chip copies "100%" and then the board stays in
-  BOOTSEL. Check that you're flashing from `build/` (`pico_w`).
+  BOOTSEL. `tools/load.sh` (Run Project) picks the right image for each board.

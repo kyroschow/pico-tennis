@@ -14,7 +14,6 @@ endif()
 # ====================================================================================
 
 # pico-tennis firmware: the console (Pico 2 W: game, VGA, sound) and the two remotes (Pico W).
-# The browser half of the project is in web/.
 #
 # ################## BEGIN AI-GENERATED CODE ##################
 # build/ is for the remotes (Pico W, RP2040 + CYW43 radio). firmware/CMakeLists.txt

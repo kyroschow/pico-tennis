@@ -2,7 +2,7 @@
  * ECE 5730 Final Project: draws the game on VGA. See render.h.
  *
  * A perspective camera behind the near baseline (the original console's
- * view), following web/src/scene/index.ts: it eases back if the near player
+ * view), as the former web app's Three.js scene did: it eases back if the near player
  * backs up, and tilts up so the far player's head stays on screen. Objects
  * are drawn back to front (painter's algorithm): court, shadows, everything
  * beyond the net, the net, everything in front of it, then the HUD.

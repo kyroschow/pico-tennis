@@ -1,5 +1,5 @@
 /**
- * ECE 5730 Final Project: the game simulation. C port of web/src/game/sim.ts;
+ * ECE 5730 Final Project: the game simulation. Ported from the web app's sim.ts;
  * see sim.h.
  */
 
@@ -48,6 +48,7 @@ static void enter_serve_wait(sim_t *s)
     s->targets[r] = return_spot(r, s->serve_x);
     s->has_plan[0] = s->has_plan[1] = false;
     s->has_chase = false;
+    s->gone_at_ms = INFINITY;
     for (int p = 0; p < 2; p++) {
         s->recovering[p] = false;
         s->forehand[p] = true;
@@ -110,6 +111,7 @@ static void hit_ball(sim_t *s, int p, float T, float tx, float ty, bool is_serve
     s->last_hit_ms[p] = s->time_ms;
     s->bounces = 0;
     s->has_chase = false;
+    s->gone_at_ms = INFINITY;
     emit_simple(s, EV_HIT, p);
 
     // Receiver: wait the reaction delay, then run to the contact point. They
@@ -172,10 +174,47 @@ static void point_to(sim_t *s, int p)
     emit_simple(s, EV_POINT, p);
     // Both players pull up where they are
     s->stop_at_ms[0] = s->stop_at_ms[1] = s->time_ms;
-    // TODO: tennis scoring (15/30/40, deuce, games, sets) and changing servers
+    // TODO: tennis scoring (15/30/40, deuce, games, sets). Until there are
+    // games, the serve alternates every point (sim_step).
 }
 
-void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps)
+// The snapshot from about age_ms ago (the oldest kept if it's older than that)
+static const sim_snapshot_t *snapshot_at(const sim_t *s, float age_ms)
+{
+    double t = s->time_ms - (age_ms > 0 ? age_ms : 0) + DT_MS / 2;
+    int i = s->history_head;
+    for (int k = 0; k < s->history_n - 1 && s->history[i].time_ms > t; k++)
+        i = (i + SIM_HISTORY - 1) % SIM_HISTORY;
+    return &s->history[i];
+}
+
+static void record_snapshot(sim_t *s)
+{
+    s->history_head = (s->history_head + 1) % SIM_HISTORY;
+    if (s->history_n < SIM_HISTORY) s->history_n++;
+    sim_snapshot_t *h = &s->history[s->history_head];
+    h->time_ms = s->time_ms;
+    h->state = s->state;
+    h->ball = s->ball;
+    h->last_hitter = s->last_hitter;
+    h->bounces = s->bounces;
+    for (int p = 0; p < 2; p++) {
+        h->has_plan[p] = s->has_plan[p];
+        h->volley[p] = s->has_plan[p] && s->plans[p].volley;
+        h->past[p] = sim_ball_past_line(s, p);
+    }
+}
+
+// The receiver let the ball go by: it's past their hit window, and has been
+// for SWING_LATE_MS, so no swing still on its way can have been in time
+static bool ball_gone(sim_t *s, float past)
+{
+    if (past <= HIT_ZONE_M) return false;
+    if (s->gone_at_ms > s->time_ms) s->gone_at_ms = s->time_ms;
+    return s->time_ms - s->gone_at_ms >= SWING_LATE_MS;
+}
+
+void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms)
 {
     game_event_t e = { EV_SWING, p, false, peak_dps, aim_dps };
     emit(s, e);
@@ -183,20 +222,30 @@ void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps)
         serve(s, p);
         return;
     }
-    int receiver = 1 - s->last_hitter;
-    if (s->state != GS_RALLY || p != receiver || !s->has_plan[p]) return;
-    const contact_plan_t *plan = &s->plans[p];
+    if (s->state != GS_RALLY || s->history_n == 0) return;
+    // Judge the swing against the game as it was at the swing's peak: the
+    // same rally (no hit since), p the receiver, and the ball in their window
+    const sim_snapshot_t *h = snapshot_at(s, age_ms);
+    int receiver = 1 - h->last_hitter;
+    if (h->state != GS_RALLY || h->last_hitter != s->last_hitter || p != receiver || !h->has_plan[p]) return;
     // A volley is hit before the bounce, a groundstroke after it
-    if (s->bounces != (plan->volley ? 0 : 1)) return;
+    bool volley = h->volley[p];
+    if (h->bounces != (volley ? 0 : 1)) return;
+    float zone = volley ? VOLLEY_HIT_ZONE_M : HIT_ZONE_M;
+    if (h->past[p] < -zone || h->past[p] > zone) return;   // missed the window
 
-    float zone = plan->volley ? VOLLEY_HIT_ZONE_M : HIT_ZONE_M;
-    float past = sim_ball_past_line(s, p);
-    if (past < -zone || past > zone) return;   // missed the window
-
+    // Hit the ball from where it was at the peak, as of then, so the receiver's
+    // plan and the hitter's recovery are timed from the real contact; then
+    // fly the new shot forward to now. (The ball jumps a little on screen.)
+    double now = s->time_ms;
+    s->ball = h->ball;
+    s->time_ms = h->time_ms;
     // Strength sets depth and pace; the remote's twist (gyro X) the direction
     float speed = clampf((fabsf(peak_dps) - SWING_SLOW_DPS) / (SWING_FAST_DPS - SWING_SLOW_DPS), 0, 1);
-    point2_t at = { s->ball.x, s->ball.y };
-    hit_toward_opponent(s, p, speed, swing_aim_x(p, at, speed, aim_dps), plan->volley ? VOLLEY_PACE : 1);
+    point2_t at = { h->ball.x, h->ball.y };
+    hit_toward_opponent(s, p, speed, swing_aim_x(p, at, speed, aim_dps), volley ? VOLLEY_PACE : 1);
+    for (long n = lround((now - h->time_ms) / DT_MS); n > 0; n--) step_ball(&s->ball, &s->vel);
+    s->time_ms = now;
 }
 
 void sim_on_button(sim_t *s, int p)
@@ -252,16 +301,24 @@ static void receiver_step(sim_t *s)
             // PLACEHOLDER: no live input for this player, so return the ball automatically
             float speed = s->random();
             hit_toward_opponent(s, r, speed, -2.5f + 5 * s->random(), 1);
-        } else if (past > HIT_ZONE_M) {
+        } else if (ball_gone(s, past)) {
             point_to(s, s->last_hitter);   // the receiver let it go by
         }
-    } else if (!s->has_plan[r] && past > HIT_ZONE_M) {
+    } else if (!s->has_plan[r] && ball_gone(s, past)) {
         // No plan (a missed volley with nothing to chase): the ball passed them
         point_to(s, s->last_hitter);
     }
 }
 
+static void step(sim_t *s);
+
 void sim_step(sim_t *s)
+{
+    step(s);
+    record_snapshot(s);
+}
+
+static void step(sim_t *s)
 {
     s->time_ms += DT_MS;
     double t = s->time_ms - s->state_time_ms;
@@ -296,6 +353,7 @@ void sim_step(sim_t *s)
             s->cheered = true;
         }
         if (t > POINT_PAUSE_MS) {
+            s->server = 1 - s->server;
             enter_serve_wait(s);
             return;
         }

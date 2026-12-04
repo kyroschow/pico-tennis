@@ -1,9 +1,9 @@
 #!/bin/sh
 # Build and run the C game's laptop tests (game_test.c). "preview <dir>" draws
-# console frames as images instead (render_preview.c). Pass "trace" to print
-# a seeded auto-rally event trace instead, to compare with the TypeScript sim:
-#   firmware/test/run.sh trace > c.txt
-#   (cd web && npx vite-node ../tools/sim_trace.ts) > ts.txt
+# console frames as images instead (render_preview.c). "trace" prints a seeded
+# auto-rally event trace: save one before changing the game and diff after, to
+# see exactly what changed (it matched the original TypeScript sim exactly):
+#   firmware/test/run.sh trace > before.txt
 # ################## BEGIN AI-GENERATED CODE ##################
 set -e
 here=$(cd "$(dirname "$0")" && pwd)

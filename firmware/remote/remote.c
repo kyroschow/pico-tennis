@@ -23,7 +23,7 @@
  * RESOURCES USED
  *  - Core 0: CYW43 + lwIP (background IRQ), protothreads for networking
  *  - Core 1: PWM slice 2 wrap interrupt at 1 kHz for the IMU (no PWM pins used);
- *    between interrupts, the IMU dashboard stream over USB (web/imu.html)
+ *    between interrupts, the IMU dashboard stream over USB (web/, the dashboard)
  *  - I2C0 at 400 kHz
  *  - GPIO 10 as the IMU's supply, 12 mA drive
  */
@@ -60,7 +60,8 @@ imu_init(), and its PWM configuration into imu_irq_start(), both unchanged.
 
 Later on 2026-11-19 Claude Code added the link diagnostics: timestamped WiFi
 events, the reset cause, the heartbeat's diagnostic fields, and a once-a-second
-summary of failed sends in place of the demo's printf on every failure; and
+summary of failed sends in place of the demo's printf on every failure; the
+LED flash per heartbeat sent; and
 the racket tracking: the Mahony filter (imu_filter.c) in place of the
 complementary filter in the ISR, and PKT_POSE at POSE_HZ.
 
@@ -124,9 +125,13 @@ The complementary filter follows the form used in Lab 3.
 #define ACCEL_END_G       1.3f
 #define ACCEL_FAST_G      4.0f    // peak |a| that counts as a full-power swing
 #define SWING_MAX_MS      200
-#define SWING_COOLDOWN_MS 300
+// Short, so a backswing that crosses ACCEL_START_G doesn't block the forward
+// swing after it (the console ignores a swing while the ball is far away). A
+// follow-through that fires a second swing is harmless: the hitter's swings
+// are ignored until the ball comes back.
+#define SWING_COOLDOWN_MS 100
 // The swing's strength goes to the console as deg/s on the scale the game
-// maps to ball speed (SWING_SLOW_DPS..SWING_FAST_DPS in web/src/game/constants.ts):
+// maps to ball speed (SWING_SLOW_DPS..SWING_FAST_DPS in firmware/game/game_const.h):
 // peak |a| from ACCEL_START_G to ACCEL_FAST_G maps onto this range
 #define DET_SLOW_DPS 300.0f
 #define DET_FAST_DPS 1500.0f
@@ -140,7 +145,7 @@ The complementary filter follows the form used in Lab 3.
 // POSE_DECIMATE-th sample it publishes a pose for core 0 to send (POSE_HZ)
 #define POSE_DECIMATE (1000 / POSE_HZ)
 
-// IMU dashboard (web/imu.html): low-passed accel and gyro streamed over USB.
+// IMU dashboard (web/): low-passed accel and gyro streamed over USB.
 // The low-pass is Lab 3's first-order filter, x += (raw - x) >> shift, run on
 // every 1 kHz sample. Shift 0 is unfiltered; Lab 3 used 5 on the accelerometer
 // (time constant ~32 ms), which smooths a ~100 ms swing too much to read, so
@@ -182,6 +187,20 @@ volatile float accel_mag_g = 0, gyro_x_dps = 0 ;
 volatile bool imu_ready = false ;
 // WHO_AM_I value the MPU6050 returned at init, or -1 if the I2C transfer failed
 volatile int imu_who_am_i = -1 ;
+// Why the IMU didn't answer, checked by imu_init (core 1) and reported on the
+// status line. With the RP2040's pull-downs on SDA/SCL, a line only reads high
+// if the breakout's pull-ups (powered from its VCC) hold it up, so:
+//   imu_sda_up/scl_up    the line is wired to a powered breakout
+//   imu_sda_off/scl_off  the same with GP10 switched off for a moment: low
+//                        means GP10 is what powers the breakout
+// plus the supply pin's real level and every address that answered a scan
+volatile int imu_pwr_level = -1, imu_sda_up = -1, imu_scl_up = -1, imu_sda_off = -1, imu_scl_off = -1 ;
+// A bit-banged address probe for 0x68 and 0x69, on SDA/SCL as wired and with
+// the two swapped: bit 0 = 0x68 answered, bit 1 = 0x69
+volatile int imu_bb_normal = -1, imu_bb_swapped = -1 ;
+#define IMU_SCAN_MAX 4
+volatile uint8_t imu_found[IMU_SCAN_MAX] ;
+volatile int imu_found_n = -1 ;   // -1 = not scanned
 // Set by core 0 when the serve button is pressed; core 1 power-cycles the IMU
 // and counts it in imu_power_cycles
 volatile bool imu_power_cycle_request = false ;
@@ -225,6 +244,11 @@ static volatile int32_t link_rssi = 0 ;   // dBm, updated once a second
 static uint16_t reset_cause = 0 ;         // TENNIS_RESET_* bits, read at boot
 static int last_send_err = 0 ;            // lwIP error of the last failed send
 static uint32_t hb_max_gap_ms = 0 ;       // longest gap between heartbeats this second
+
+// The onboard LED (on the WiFi chip) flashes for LED_PULSE_MS each time a
+// heartbeat is sent successfully, so a missing heartbeat is a missing flash.
+// While joining WiFi, connect.h uses it to show the join instead.
+#define LED_PULSE_MS 30
 
 // Timestamped event line: [ms since boot] P<n> ...
 #define LOG(fmt, ...) printf("[%7lu] P%d " fmt "\n", (unsigned long)to_ms_since_boot(get_absolute_time()), \
@@ -287,8 +311,7 @@ static void detect_swing(float accel_mag, float gyro_x, uint32_t now_ms)
                 .remote_ms = swing_peak_ms,
                 .peak_dps = (int16_t)dps,
                 .duration_ms = duration,
-                .pitch_cdeg = (int16_t)(pitch_deg * 100),
-                .roll_cdeg = (int16_t)(roll_deg * 100),
+                .roll_cdeg = (int16_t)(roll_deg * 100),   // pitch_cdeg: SWING_AGE_MS, set when sent
                 .aim_dps = (int16_t)swing_peak_gyro_x,
                 .peak_mg = peak_mg,
             } ;
@@ -485,10 +508,21 @@ static PT_THREAD (protothread_send(struct pt *pt))
     static bool have_event ;
     static uint32_t pose_seq_sent = 0 ;
     static bool bias_announced = false ;
+    static bool led_on = false ;
+    static uint32_t led_off_ms = 0 ;
+
+    // Joined: the LED now shows heartbeats, so start dark
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0) ;
 
     while (1) {
         PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event || pose_seq != pose_seq_sent ||
-                           to_ms_since_boot(get_absolute_time()) >= next_heartbeat_ms) ;
+                           to_ms_since_boot(get_absolute_time()) >= next_heartbeat_ms ||
+                           (led_on && to_ms_since_boot(get_absolute_time()) >= led_off_ms)) ;
+
+        if (led_on && to_ms_since_boot(get_absolute_time()) >= led_off_ms) {
+            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0) ;
+            led_on = false ;
+        }
 
         // A new pose from the ISR: copy it (retrying if the ISR wrote it
         // meanwhile) and send it
@@ -540,6 +574,8 @@ static PT_THREAD (protothread_send(struct pt *pt))
             stamp_packet(&event) ;
             for (sends = 0 ; sends < EVENT_SENDS ; sends++) {
                 if (sends > 0) PT_YIELD_usec(EVENT_RESEND_MS * 1000) ;
+                if (event.type == PKT_SWING)
+                    SWING_AGE_MS(&event) = (int16_t)(to_ms_since_boot(get_absolute_time()) - event.remote_ms) ;
                 send_packet(&event) ;
             }
         }
@@ -563,7 +599,14 @@ static PT_THREAD (protothread_send(struct pt *pt))
             HB_GAP_MS(&pkt) = (int16_t)(gap > 32767 ? 32767 : gap) ;
             HB_SEND_FAILS(&pkt) = (uint16_t)packets_failed ;
             stamp_packet(&pkt) ;
+            uint32_t failed_before = packets_failed ;
             send_packet(&pkt) ;
+            // Flash only for a heartbeat that went out: no flash = not sent
+            if (packets_failed == failed_before) {
+                cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1) ;
+                led_on = true ;
+                led_off_ms = now + LED_PULSE_MS ;
+            }
         }
     }
     PT_END(pt) ;
@@ -587,6 +630,44 @@ static PT_THREAD (protothread_button(struct pt *pt))
         was_pressed = pressed ;
     }
     PT_END(pt) ;
+}
+
+// What imu_init found when the IMU didn't answer, and the likeliest cause
+static void imu_print_check(void)
+{
+    char found[32] = "nothing" ;
+    int n = imu_found_n ;
+    for (int i = 0, len = 0 ; i < n ; i++)
+        len += snprintf(found + len, sizeof(found) - len, "%s0x%02x", i ? " " : "", imu_found[i]) ;
+    const char *why ;
+    if (n < 0)
+        why = "not checked yet" ;
+    else if (imu_pwr_level == 0)
+        why = "GP10 (the IMU's supply) reads low while driven high: shorted or overloaded" ;
+    else if (!imu_sda_up && !imu_scl_up)
+        why = "neither line is pulled up: the breakout has no power (VCC to GP10, GND) or SDA/SCL aren't connected" ;
+    else if (!imu_sda_up)
+        why = "SDA isn't pulled up: the SDA wire (GP8, pin 11) isn't connected to the breakout" ;
+    else if (!imu_scl_up)
+        why = "SCL isn't pulled up: the SCL wire (GP9, pin 12) isn't connected to the breakout" ;
+    else if (imu_bb_swapped > 0)
+        why = "it answers with SDA and SCL swapped: swap the wires on GP8 (pin 11) and GP9 (pin 12)" ;
+    else if (imu_bb_normal > 0)
+        why = "it answers a bit-banged probe but not the I2C peripheral: a firmware problem, tell Claude" ;
+    else if (n > 0)
+        why = "something answers, but not at 0x68: an MPU6050 with AD0 high is at 0x69" ;
+    else if (imu_sda_off || imu_scl_off)
+        why = "the breakout has power (not from GP10: VCC on 3V3?) and both lines reach it, but nothing answers "
+              "either way round: check its GND wire, else the MPU6050 is dead" ;
+    else
+        why = "GP10 powers the breakout and both lines reach it, but nothing answers either way round: "
+              "check its GND wire, else the MPU6050 is dead (try another breakout)" ;
+    printf("P%d IMU check: GP10 %s; SDA %s, SCL %s with GP10 on; SDA %s, SCL %s with it off; I2C scan found %s; "
+           "bit-banged probe 0x68/0x69 as wired %d, swapped %d -> %s\n",
+           PLAYER_ID, imu_pwr_level ? "high" : "LOW",
+           imu_sda_up ? "high" : "low", imu_scl_up ? "high" : "low",
+           imu_sda_off ? "high" : "low", imu_scl_off ? "high" : "low",
+           n > 0 ? found : "nothing", imu_bb_normal, imu_bb_swapped, why) ;
 }
 
 // Orientation printout at 10 Hz, for the week 1 checkoff
@@ -644,6 +725,7 @@ static PT_THREAD (protothread_print(struct pt *pt))
                    imu_who_am_i) ;
             hb_max_gap_ms = 0 ;
             isr_us_max = 0 ;
+            if (!imu_ready) imu_print_check() ;
         }
         // The dashboard plots these itself, so don't flood its log
         if (imu_ready && !dash_streaming) {
@@ -659,7 +741,7 @@ static PT_THREAD (protothread_print(struct pt *pt))
 // ==================================================
 // === IMU dashboard (core 1)
 // ==================================================
-// web/imu.html talks to this over the remote's USB serial port. Lines from
+// The dashboard (web/) talks to this over the remote's USB serial port. Lines from
 // the remote that start with '$' are data; everything else is ordinary
 // printf text, which the page shows as a log:
 //   $I,<tick>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>   low-passed sample; accel in mg,
@@ -829,6 +911,34 @@ static void i2c_bus_clear(uint sda, uint scl) {
     busy_wait_us(I2C_CLEAR_HALF_PERIOD_US);
 }
 
+// Does anything acknowledge addr (a write) with data on `sda` and clock on
+// `scl`? Open drain by hand: a line is released (input; the breakout's pull-up
+// takes it high) or driven low. 100 kHz.
+static bool i2c_bitbang_probe(uint sda, uint scl, uint8_t addr)
+{
+    const int d = I2C_CLEAR_HALF_PERIOD_US ;
+    gpio_init(sda) ; gpio_init(scl) ;
+    gpio_disable_pulls(sda) ; gpio_disable_pulls(scl) ;
+    gpio_put(sda, 0) ; gpio_put(scl, 0) ;   // output value low; direction does the rest
+    busy_wait_us(d) ;
+    gpio_set_dir(sda, GPIO_OUT) ; busy_wait_us(d) ;   // START: SDA falls with SCL high
+    gpio_set_dir(scl, GPIO_OUT) ; busy_wait_us(d) ;
+    uint8_t byte = (uint8_t)(addr << 1) ;            // write
+    for (int i = 7 ; i >= 0 ; i--) {
+        gpio_set_dir(sda, (byte >> i) & 1 ? GPIO_IN : GPIO_OUT) ; busy_wait_us(d) ;
+        gpio_set_dir(scl, GPIO_IN) ; busy_wait_us(d) ;
+        gpio_set_dir(scl, GPIO_OUT) ; busy_wait_us(d) ;
+    }
+    gpio_set_dir(sda, GPIO_IN) ; busy_wait_us(d) ;   // the ACK bit: the target pulls SDA low
+    gpio_set_dir(scl, GPIO_IN) ; busy_wait_us(d) ;
+    bool ack = !gpio_get(sda) ;
+    gpio_set_dir(scl, GPIO_OUT) ; busy_wait_us(d) ;
+    gpio_set_dir(sda, GPIO_OUT) ; busy_wait_us(d) ;  // STOP: SDA rises with SCL high
+    gpio_set_dir(scl, GPIO_IN) ; busy_wait_us(d) ;
+    gpio_set_dir(sda, GPIO_IN) ; busy_wait_us(d) ;
+    return ack ;
+}
+
 // mpu6050_reset()/read_raw() ignore I2C errors, so ask the chip who it is:
 // a real MPU6050 answers WHO_AM_I (0x75) with 0x68 (clones vary, so any reply
 // counts). Returns the ID, or -1 if nothing answered.
@@ -845,6 +955,8 @@ static int imu_read_who_am_i(void)
 static void imu_init(void)
 {
     // ################## BEGIN AI-GENERATED CODE ##################
+    imu_found_n = -1 ;
+
     // Free the bus in case the IMU was left mid-transfer by the last reset
     i2c_bus_clear(SDA_PIN, SCL_PIN) ;
     // ################### END AI-GENERATED CODE ###################
@@ -863,7 +975,43 @@ static void imu_init(void)
     // Only set up an MPU6050 that answers (Patrick's order: check first)
     imu_who_am_i = imu_read_who_am_i() ;
     imu_ready = (imu_who_am_i >= 0) ;
-    if (!imu_ready) return ;
+    if (!imu_ready) {
+        // Is anything on the bus? (an MPU6050 with AD0 high answers at 0x69)
+        int n = 0 ;
+        for (uint8_t addr = 0x08 ; addr < 0x78 ; addr++) {
+            uint8_t b ;
+            if (i2c_read_timeout_us(I2C_CHAN, addr, &b, 1, false, 2000) == 1 && n < IMU_SCAN_MAX)
+                imu_found[n++] = addr ;
+        }
+        imu_found_n = n ;
+
+        // Are the lines wired to a powered breakout, and does GP10 power it?
+        imu_pwr_level = gpio_get(IMU_PWR_PIN) ;   // the pin's real level, not what we drive
+        gpio_init(SDA_PIN) ;
+        gpio_init(SCL_PIN) ;
+        gpio_pull_down(SDA_PIN) ;
+        gpio_pull_down(SCL_PIN) ;
+        sleep_ms(2) ;
+        imu_sda_up = gpio_get(SDA_PIN) ;
+        imu_scl_up = gpio_get(SCL_PIN) ;
+        gpio_put(IMU_PWR_PIN, 0) ;
+        sleep_ms(50) ;
+        imu_sda_off = gpio_get(SDA_PIN) ;
+        imu_scl_off = gpio_get(SCL_PIN) ;
+        gpio_put(IMU_PWR_PIN, 1) ;
+        sleep_ms(IMU_POWER_UP_MS) ;
+
+        // Ask for the MPU6050 by hand, as wired and with SDA/SCL swapped
+        imu_bb_normal = i2c_bitbang_probe(SDA_PIN, SCL_PIN, 0x68) | i2c_bitbang_probe(SDA_PIN, SCL_PIN, 0x69) << 1 ;
+        imu_bb_swapped = i2c_bitbang_probe(SCL_PIN, SDA_PIN, 0x68) | i2c_bitbang_probe(SCL_PIN, SDA_PIN, 0x69) << 1 ;
+
+        // Back to I2C, so the serve button's power cycle starts from the usual state
+        gpio_set_function(SDA_PIN, GPIO_FUNC_I2C) ;
+        gpio_set_function(SCL_PIN, GPIO_FUNC_I2C) ;
+        gpio_pull_up(SDA_PIN) ;
+        gpio_pull_up(SCL_PIN) ;
+        return ;
+    }
     // ################### END AI-GENERATED CODE ###################
 
     // MPU6050 initialization
@@ -957,7 +1105,7 @@ void core1_entry() {
     // the IMU and tries again.
     if (imu_ready) imu_irq_start() ;
 
-    // Between interrupts, serve the IMU dashboard (web/imu.html)
+    // Between interrupts, serve the IMU dashboard (web/)
     dash_loop() ;
     // ################### END AI-GENERATED CODE ###################
 }

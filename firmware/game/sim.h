@@ -1,7 +1,8 @@
 /**
  * ECE 5730 Final Project: the game simulation: ball physics, hit window,
  * serving, points and player movement.
- * C port of web/src/game/sim.ts (the TennisSim class).
+ * Ported from the web app's sim.ts, the TennisSim class (removed 2026-12-03,
+ * in git history).
  *
  * Steps at a fixed DT and keeps its own clock, so it behaves the same at any
  * frame rate and can be tested on the laptop (firmware/test/).
@@ -42,6 +43,19 @@ typedef struct {
 
 #define SIM_MAX_EVENTS 16
 
+// The game as it was after one step, enough to judge a swing that arrives late
+typedef struct {
+    double       time_ms;
+    game_state_t state;
+    vec3_t       ball;
+    int          last_hitter, bounces;
+    bool         has_plan[2], volley[2];
+    float        past[2];        // sim_ball_past_line() for each player
+} sim_snapshot_t;
+
+// Steps of history kept: SWING_LATE_MS (300 ms = 18 steps at 60 Hz) plus a margin
+#define SIM_HISTORY 24
+
 typedef struct {
     game_state_t state;
     vec3_t   ball, vel;
@@ -69,6 +83,12 @@ typedef struct {
     contact_plan_t chase;
     double   chase_from_ms;
     float    serve_x;
+    // When the ball left the receiver's hit window (INFINITY while it hasn't)
+    double   gone_at_ms;
+
+    // The last SIM_HISTORY steps, newest at history[history_head]
+    sim_snapshot_t history[SIM_HISTORY];
+    int      history_head, history_n;
 
     game_event_t events[SIM_MAX_EVENTS];
     int      n_events;
@@ -86,8 +106,10 @@ void sim_init(sim_t *s, bool (*is_controlled)(int p), float (*random)(void));
 // Advance the game by one fixed step of DT
 void sim_step(sim_t *s);
 // A swing from player p's remote: strength (300..1500, from the peak
-// acceleration) and gyro X at that peak (+ left, - right)
-void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps);
+// acceleration) and gyro X at that peak (+ left, - right). age_ms is how long
+// ago the peak was, in game time: the swing is judged against the ball as it
+// was then, and a hit is played from there and fast-forwarded to now.
+void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms);
 // The serve button on player p's remote
 void sim_on_button(sim_t *s, int p);
 void sim_reset_score(sim_t *s);

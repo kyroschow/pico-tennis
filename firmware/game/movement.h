@@ -1,7 +1,7 @@
 /**
  * ECE 5730 Final Project: shot shape, path prediction, contact planning and
  * player movement (PLAN.md, "Player movement").
- * C port of web/src/game/movement.ts.
+ * Ported from the web app's movement.ts (removed 2026-12-03, in git history).
  *
  * As in Wii Tennis, the game moves the players and the remote only controls
  * the swing. When a shot is hit, the receiver gets a contact point they can

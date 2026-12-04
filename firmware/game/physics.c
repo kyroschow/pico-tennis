@@ -1,6 +1,6 @@
 /**
  * ECE 5730 Final Project: one fixed step of ball flight.
- * C port of web/src/game/physics.ts, which follows physics_step() in the
+ * Ported from the web app's physics.ts, which follows physics_step() in the
  * original console firmware.
  */
 

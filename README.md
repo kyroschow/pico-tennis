@@ -16,8 +16,8 @@ remotes (Pico W) --WiFi/UDP: swings, serve, heartbeats--> console (Pico 2 W) -->
 | Directory | What's there |
 |---|---|
 | [`firmware/`](firmware/README.md) | `tennis_console` (Pico 2 W), `tennis_remote_p1` / `tennis_remote_p2` (Pico W), the game in C (`game/`) and its laptop tests (`test/`) |
-| [`web/`](web/README.md) | The web version of the game (on hold), and the IMU dashboard (`imu.html`) for tuning the remotes |
-| `tools/` | `serial_dump.py` (the old USB-bridge console), `sim_trace.ts` (checks the C game against the TypeScript one) |
+| [`web/`](web/README.md) | The IMU dashboard: plots a remote's accel and gyro over USB, for tuning the swing detector |
+| `tools/` | `load.sh` (loads a target onto its board), `mount_cal.py` (measures how a board sits in its racket) |
 | [`docs/PLAN.md`](docs/PLAN.md) | Design, status, and the plan |
 
 ## Quick start
@@ -49,17 +49,16 @@ firmware/test/run.sh                               # the game's tests, on the la
 The remotes are **Pico W (RP2040)** and the console is a **Pico 2 W (RP2350)**.
 An image for the wrong chip copies to 100% and then sits in BOOTSEL.
 
-**Web app** (on hold; Node via fnm). The IMU dashboard, `imu.html`, is still
-how the remotes' swing detector gets tuned:
+**IMU dashboard** (Node via fnm; Chrome or Edge), for tuning the remotes' swing
+detector:
 
 ```
 cd web
 npm install
-npm run dev        # http://localhost:5173, then Connect -> "Pico Tennis Console"
-npm test
+npm run dev        # http://localhost:5173, then Connect -> a remote plugged in by USB
 ```
 
-Or run the **Web: dev server** and **Web: test** tasks.
+Or run the **IMU dashboard (dev server)** task.
 
 
 ## Conventions
@@ -68,14 +67,12 @@ Or run the **Web: dev server** and **Web: test** tasks.
   LABELLING" block in each file's header, and `BEGIN/END AI-GENERATED CODE` banners
   around generated regions. Code copied from Hunter Adams', Bruce Land's, or
   pico-examples demos stays outside the banners, with its origin in the header.
-- The game is defined twice: `web/src/game/` (TypeScript) and `firmware/game/`
-  (its C port, which the console runs). Change both together, and rerun
-  `firmware/test/run.sh trace` against `tools/sim_trace.ts` (see `docs/PLAN.md`,
-  "Testing without the boards").
-- The USB protocol (for the web version) is defined twice: `firmware/common/web_proto.h` (C) and
-  `web/src/protocol.ts` (TypeScript). Change both in one commit, and bump
-  `WEB_PROTO_VERSION` / `PROTO_VERSION` when a layout changes. Shared test vectors
-  are in `docs/PLAN.md` and `web/test/protocol.test.ts`.
+- The game (`firmware/game/`) is plain C with laptop tests: run
+  `firmware/test/run.sh` after changing it. The game started as a TypeScript web
+  app (Three.js, Web Serial through a USB-bridge console), removed on 2026-12-03
+  when the console became a Pico 2 W; it's in git history before then.
+- The remotes' packet (`firmware/common/tennis_net.h`) is shared by both boards:
+  rebuild and reflash all three after changing it.
 - This project started in the `Hunter-Adams-RP2040-Demos` repo
   (`Labs/Final_Tennis`, branch `final-tennis`). The console's `VGA/` driver and
   `sound.c` come from there. Its `final-tennis-rp2350-standalone` branch has

@@ -38,7 +38,7 @@
     "raspberry-pi-pico.cmakePath": "${HOME}/.pico-sdk/cmake/v4.3.4/bin/cmake",
     "raspberry-pi-pico.ninjaPath": "${HOME}/.pico-sdk/ninja/v1.13.2/ninja",
 
-    // Keep the web app's dependencies and build output out of search and the explorer
+    // Keep the IMU dashboard's dependencies and build output out of search and the explorer
     "search.exclude": {
         "web/node_modules": true,
         "web/dist": true,

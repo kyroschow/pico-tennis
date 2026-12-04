@@ -42,7 +42,7 @@ the heartbeat's diagnostic fields, and PKT_POSE.
 
 enum tennis_pkt_type {
     // remote -> console
-    PKT_HEARTBEAT = 1, // sent every HEARTBEAT_MS so the page knows the remote is alive
+    PKT_HEARTBEAT = 1, // sent every HEARTBEAT_MS so the console knows the remote is alive
     PKT_SWING     = 2, // a swing was detected; see the swing fields below
     PKT_BUTTON    = 3, // serve button pressed
     PKT_POSE      = 4, // the remote's orientation, POSE_HZ times a second (layout below)
@@ -64,8 +64,7 @@ enum tennis_pkt_type {
 
 // Fixed 20-byte packet. Both ends are the same little-endian Cortex-M0+ built
 // by the same compiler, so the struct is sent as raw bytes. Every field sits at
-// its natural alignment, so packing adds no unaligned accesses. The console
-// forwards it unchanged to the web page (web_proto.h).
+// its natural alignment, so packing adds no unaligned accesses.
 typedef struct __attribute__((packed)) {
     uint8_t  magic;        // TENNIS_MAGIC
     uint8_t  type;         // enum tennis_pkt_type
@@ -91,6 +90,13 @@ _Static_assert(sizeof(tennis_pkt_t) == 20, "tennis_pkt_t must stay 20 bytes");
 //   aim_dps     ms since the previous heartbeat (HEARTBEAT_MS unless the
 //               remote's core 0 was held up)
 //   peak_mg     sends that failed since boot (wraps)
+// A SWING carries in pitch_cdeg, instead of the pitch, the ms from the
+// swing's peak |accel| (remote_ms) to this copy being sent; each resend
+// updates it. The console subtracts it from the arrival time to judge the
+// swing against where the ball was at the peak (sim_on_swing). The swing is
+// only sent when it ends, up to ~200 ms after the peak.
+#define SWING_AGE_MS(pkt)   ((pkt)->pitch_cdeg)
+
 #define HB_RSSI(pkt)        ((pkt)->peak_dps)
 #define HB_RESET(pkt)       ((pkt)->duration_ms)
 #define HB_GAP_MS(pkt)      ((pkt)->aim_dps)

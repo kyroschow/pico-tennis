@@ -4,8 +4,7 @@
 // swing, step through it, and save it as CSV.
 
 import './imu.css';
-import { AIM_DEADBAND_DPS } from '../game/constants';
-import { aimSide } from '../game/movement';
+import { AIM_DEADBAND_DPS, aimSide } from './aim';
 import { AXIS_COLORS, MAG_COLOR, StripChart, type HLine } from './chart';
 import { lpfTimeConstantMs, type DashLine, type RemoteConfig } from './lines';
 import { RemoteLink, describeRemoteStatus } from './link';
@@ -319,7 +318,7 @@ window.setInterval(() => {
   samplesThisSecond = 0;
 }, 1000);
 
-// imu.html?demo: synthetic data in the remote's line format, a swing every
+// ?demo: synthetic data in the remote's line format, a swing every
 // 2.5 s, for working on the page without a remote
 if (new URLSearchParams(location.search).has('demo')) {
   let tick = 0;

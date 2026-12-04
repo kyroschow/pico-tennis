@@ -98,3 +98,15 @@ describe('Trace', () => {
     expect(t.values[ACCEL_MAG][t.slot(0)]).toBeCloseTo(1, 6);
   });
 });
+
+// ################## BEGIN AI-GENERATED CODE ##################
+import { AIM_DEADBAND_DPS, aimSide } from '../src/imu/aim';
+
+describe('aimSide', () => {
+  it('reads gyro X as the console does: + left, - right, straight inside the deadband', () => {
+    expect(aimSide(500)).toBe(-1);
+    expect(aimSide(-500)).toBe(1);
+    expect(aimSide(AIM_DEADBAND_DPS)).toBe(0);
+  });
+});
+// ################### END AI-GENERATED CODE ###################

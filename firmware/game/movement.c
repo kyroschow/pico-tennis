@@ -1,6 +1,6 @@
 /**
  * ECE 5730 Final Project: shot shape, path prediction, contact planning and
- * player movement. C port of web/src/game/movement.ts; see movement.h.
+ * player movement. Ported from the web app's movement.ts; see movement.h.
  */
 
 /*

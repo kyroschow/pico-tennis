@@ -6,7 +6,7 @@
  *
  * Runs a WiFi access point that both remotes join and receives their swing,
  * button and heartbeat packets over UDP. Runs the game (firmware/game/, a C
- * port of the web app's simulation), draws it in perspective on VGA, plays
+ * port of the former web app's simulation), draws it in perspective on VGA, plays
  * sound effects through the DAC, and buzzes a remote's motor when its player
  * hits the ball. A player whose remote is silent for REMOTE_TIMEOUT_MS is
  * played by the auto-player.
@@ -42,7 +42,8 @@ Claude Code (Anthropic, Claude Opus 5.5): first on 2026-10-31 for the
 original Pico 2 W console, then on 2026-11-19 when the console moved back
 from the web page to the Pico 2 W (the game in firmware/game/, drawing in
 render.c), and later that day the link diagnostics (the timestamped log)
-and the racket tracking (racket_track.c: the racket follows the remote).
+and the racket tracking (racket_track.c: the racket follows the remote); and
+on 2026-12-03 the heartbeat log and the LED flash per heartbeat received.
 
 Code OUTSIDE the banners is Hunter Adams' VGA animation demo (frame sync,
 core 1 launch, includes) and the pico-examples access_point demo (access
@@ -58,6 +59,7 @@ from VGA_Graphics/Animation_Demo.
 #include <stdlib.h>
 #include <math.h>
 #include <string.h>
+#include <stdarg.h>
 // Include Pico libraries
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
@@ -85,6 +87,8 @@ from VGA_Graphics/Animation_Demo.
 #include "racket_track.h"
 #include "racket_mount.h"
 #include "pico/sync.h"
+#include "pico/stdio_usb.h"
+#include "pico/stdio/driver.h"
 #include "sound.h"
 
 #define FRAME_GPIO      3       // high while core 1 steps the game and draws a frame
@@ -95,6 +99,27 @@ static inline uint32_t now_ms(void) { return to_ms_since_boot(get_absolute_time(
 
 // Timestamped event line: [ms since boot] ...
 #define LOG(fmt, ...) printf("[%7lu] " fmt "\n", (unsigned long)now_ms(), ##__VA_ARGS__)
+
+// Debugging missed heartbeats: one line per heartbeat received (USB only, see
+// hb_log), and the onboard LED flashes LED_PULSE_MS for each one. Set to 0 to
+// quiet the log; the LED flashes either way.
+#define LOG_HEARTBEATS 1
+#define LED_PULSE_MS   30
+
+// A line to the USB serial port only. printf also goes to the UART, whose
+// 115200 baud holds core 0 up for about 4 ms a line: at 20 heartbeats a
+// second that would itself delay packet handling.
+static void hb_log(const char *fmt, ...)
+{
+    if (!stdio_usb_connected()) return;
+    char buf[160];
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (n > (int)sizeof(buf) - 1) n = sizeof(buf) - 1;
+    if (n > 0) stdio_usb.out_chars(buf, n);
+}
 
 // TENNIS_RESET_* bits as words
 static const char *reset_text(uint16_t r)
@@ -127,6 +152,7 @@ typedef struct {
     uint8_t player;    // 0 or 1
     int16_t peak_dps;
     int16_t aim_dps;
+    uint64_t peak_us;  // SWING: when the swing peaked, on this clock (arrival - SWING_AGE_MS)
 } input_event_t;
 static queue_t input_queue;
 
@@ -158,6 +184,7 @@ static volatile int track_pct[2] = { 0, 0 }, track_heading[2] = { 0, 0 };
 typedef struct {
     tennis_pkt_t pkt;
     ip_addr_t addr;
+    uint64_t rx_us;     // when it arrived
 } rx_entry_t;
 
 // Up to ~110 packets/s per remote (100 poses, 10 heartbeats)
@@ -187,6 +214,7 @@ static void remote_udp_recv(void *arg, struct udp_pcb *upcb, struct pbuf *p,
             rx_entry_t *e = &rx_ring[rx_head];
             pbuf_copy_partial(p, &e->pkt, sizeof(tennis_pkt_t), 0);
             ip_addr_copy(e->addr, *addr);
+            e->rx_us = time_us_64();
             if (e->pkt.magic == TENNIS_MAGIC && (e->pkt.player == 1 || e->pkt.player == 2)) rx_head = next;
             uint32_t waiting = (rx_head + RX_RING_SIZE - rx_tail) % RX_RING_SIZE;
             if (waiting > rx_high_water) rx_high_water = waiting;
@@ -287,6 +315,50 @@ static void log_link(int p, const tennis_pkt_t *pkt, int delta, bool *rebooted)
     L->last_seq = pkt->seq;
 }
 
+// The onboard LED: on for LED_PULSE_MS after each heartbeat received
+static bool led_on = false;
+static uint32_t led_off_ms = 0;
+
+static void led_pulse(void)
+{
+    if (!led_on) cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
+    led_on = true;
+    led_off_ms = now_ms() + LED_PULSE_MS;
+}
+
+static PT_THREAD (protothread_led(struct pt *pt))
+{
+    PT_BEGIN(pt);
+    while (1) {
+        PT_YIELD_UNTIL(pt, led_on && (int32_t)(now_ms() - led_off_ms) >= 0);
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0);
+        led_on = false;
+    }
+    PT_END(pt);
+}
+
+// One line per heartbeat: its spacing at the remote (should be HEARTBEAT_MS),
+// its spacing on arrival here, and packets lost (seq gaps) since the last one.
+// A missing heartbeat shows as a long arrival gap; the lost count and the
+// remote's own spacing say whether it was lost on the air or never sent.
+static void log_heartbeat(int p, const tennis_pkt_t *pkt)
+{
+    static uint32_t last_rx_ms[2], last_remote_ms[2], last_lost[2];
+    static bool seen[2];
+    uint32_t now = now_ms();
+    if (seen[p]) {
+        hb_log("[%7lu] HB P%d seq %3u  remote +%4ld ms  here +%4lu ms  lost %lu  %d dBm\r\n",
+               (unsigned long)now, p + 1, pkt->seq, (long)(pkt->remote_ms - last_remote_ms[p]),
+               (unsigned long)(now - last_rx_ms[p]), (unsigned long)(rx_lost[p] - last_lost[p]), HB_RSSI(pkt));
+    } else {
+        hb_log("[%7lu] HB P%d seq %3u  first\r\n", (unsigned long)now, p + 1, pkt->seq);
+    }
+    seen[p] = true;
+    last_rx_ms[p] = now;
+    last_remote_ms[p] = pkt->remote_ms;
+    last_lost[p] = rx_lost[p];
+}
+
 // Remote packets in, haptic requests out
 static PT_THREAD (protothread_net(struct pt *pt))
 {
@@ -317,6 +389,10 @@ static PT_THREAD (protothread_net(struct pt *pt))
             // when seq starts over)
             if (!rebooted && delta > 1 && delta < 128) rx_lost[p] += delta - 1;
             rx_packets[p]++;
+            if (e->pkt.type == PKT_HEARTBEAT) {
+                led_pulse();
+                if (LOG_HEARTBEATS) log_heartbeat(p, &e->pkt);
+            }
 
             if (e->pkt.type == PKT_POSE) {
                 float q[4], max_gyro;
@@ -331,12 +407,17 @@ static PT_THREAD (protothread_net(struct pt *pt))
                 critical_section_exit(&pose_lock);
             }
             if (e->pkt.type == PKT_SWING || e->pkt.type == PKT_BUTTON) {
-                input_event_t in = { e->pkt.type, (uint8_t)p, e->pkt.peak_dps, e->pkt.aim_dps };
+                int16_t age = e->pkt.type == PKT_SWING ? SWING_AGE_MS(&e->pkt) : 0;
+                // A real age is under ~250 ms (SWING_MAX_MS plus the resends); a
+                // remote on firmware before 2026-12-03 sends its pitch here instead
+                if (age < 0 || age > 500) age = 0;
+                input_event_t in = { e->pkt.type, (uint8_t)p, e->pkt.peak_dps, e->pkt.aim_dps,
+                                     e->rx_us - (uint64_t)age * 1000 };
                 queue_try_add(&input_queue, &in);
                 if (e->pkt.type == PKT_SWING) {
                     remote_last_swing_dps[p] = e->pkt.peak_dps;
-                    LOG("P%d swing %d dps (%u mg), gyro X %d", p + 1, e->pkt.peak_dps, e->pkt.peak_mg,
-                        e->pkt.aim_dps);
+                    LOG("P%d swing %d dps (%u mg), gyro X %d, peak %d ms before it arrived", p + 1,
+                        e->pkt.peak_dps, e->pkt.peak_mg, e->pkt.aim_dps, age);
                 } else {
                     LOG("P%d serve button", p + 1);
                 }
@@ -477,7 +558,10 @@ static PT_THREAD (protothread_frame(struct pt *pt))
         input_event_t in;
         while (queue_try_remove(&input_queue, &in)) {
             if (in.type == PKT_SWING) {
-                sim_on_swing(&sim, in.player, in.peak_dps, in.aim_dps);
+                // The game's clock is at the last frame (last_us): how long
+                // before that the swing peaked. Network latency (a few ms) isn't counted.
+                float age_ms = last_us > in.peak_us ? (last_us - in.peak_us) / 1000.0f : 0;
+                sim_on_swing(&sim, in.player, in.peak_dps, in.aim_dps, age_ms);
             } else {
                 // "Point at the screen and press serve": the racket's heading
                 // is now toward the net. Any press re-centres, even one the
@@ -618,7 +702,9 @@ int main(){
 
   // ################## BEGIN AI-GENERATED CODE ##################
   remote_udp_init();
-  cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
+  // The LED flashes with each heartbeat received (protothread_led), so it
+  // starts dark
+  cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0);
   printf("Access point '%s' up at %s, channel %d, UDP port %d\n", ap_name, ip4addr_ntoa(&gw),
          TENNIS_AP_CHANNEL, TENNIS_UDP_PORT);
   // ################### END AI-GENERATED CODE ###################
@@ -632,6 +718,7 @@ int main(){
   // ################## BEGIN AI-GENERATED CODE ##################
   pt_add_thread(protothread_net);
   pt_add_thread(protothread_status);
+  pt_add_thread(protothread_led);
   // ################### END AI-GENERATED CODE ###################
   // start scheduler
   pt_schedule_start ;

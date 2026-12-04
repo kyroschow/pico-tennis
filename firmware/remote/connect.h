@@ -117,7 +117,7 @@ static bool scan_and_report(const char *ssid) {
     }
     if (!found) {
         printf("  '%s' NOT FOUND: is the console powered and running tennis_console?\n"
-               "  (the console's LED is on once its access point is up)\n", ssid) ;
+               "  (the console's LED flashes with each heartbeat it receives)\n", ssid) ;
     }
     return found ;
 }

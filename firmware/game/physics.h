@@ -1,6 +1,6 @@
 /**
  * ECE 5730 Final Project: one fixed step of ball flight.
- * C port of web/src/game/physics.ts.
+ * Ported from the web app's physics.ts (removed 2026-12-03, in git history).
  */
 
 /*

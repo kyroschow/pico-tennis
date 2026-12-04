@@ -3,8 +3,8 @@
  * mirroring web/test/sim.test.ts, movement.test.ts and pose.test.ts.
  *
  *   firmware/test/run.sh          build and run the tests
- *   firmware/test/run.sh trace    print an auto-rally event trace, to compare
- *                                 with the TypeScript sim (tools/sim_trace.ts)
+ *   firmware/test/run.sh trace    print a seeded auto-rally event trace, to diff
+ *                                 before and after a change to the game
  */
 
 /*
@@ -61,6 +61,10 @@ static bool p1_near_contact(void)
 {
     return sim.state == GS_RALLY && sim.last_hitter == 0 && sim_ball_past_line(&sim, 1) > -0.5f;
 }
+static bool p1_at_contact(void)
+{
+    return sim.state == GS_RALLY && sim.last_hitter == 0 && sim.bounces == 1 && sim_ball_past_line(&sim, 1) >= 0;
+}
 static bool point_over(void) { return sim.state == GS_POINT_OVER; }
 static bool in_rally(void) { return sim.state == GS_RALLY; }
 
@@ -93,7 +97,7 @@ static void test_sim(void)
     // A swing in the window returns the ball
     sim_init(&sim, only_p1, half);
     run(60 * 6, p1_near_contact, EV_HIT);
-    sim_on_swing(&sim, 1, 1200, 0);
+    sim_on_swing(&sim, 1, 1200, 0, 0);
     CHECK(sim.last_hitter == 1 && sim.vel.y < 0, "swing didn't return the ball");
 
     // Gyro X aims: player 1 faces -y, so their left is +x
@@ -102,16 +106,45 @@ static void test_sim(void)
     for (int i = 0; i < 3; i++) {
         sim_init(&sim, only_p1, half);
         run(60 * 6, p1_near_contact, EV_HIT);
-        sim_on_swing(&sim, 1, 1200, aims[i]);
+        sim_on_swing(&sim, 1, 1200, aims[i], 0);
         vx[i] = sim.vel.x;
     }
     CHECK(vx[0] > 1 && fabsf(vx[1]) < 1e-3f && vx[2] < -1, "aim vx %.2f %.2f %.2f", vx[0], vx[1], vx[2]);
 
+    // A swing that arrives late is judged at its peak: 200 ms after the ball
+    // passed the contact point, out of the window by now but not at the peak
+    sim_init(&sim, only_p1, half);
+    run(60 * 6, p1_at_contact, EV_HIT);
+    run(12, NULL, EV_HIT);
+    CHECK(sim_ball_past_line(&sim, 1) > HIT_ZONE_M, "the ball is still in the window (%.2f)",
+          sim_ball_past_line(&sim, 1));
+    CHECK(sim.state == GS_RALLY, "the point was given before a late swing could arrive");
+    sim_on_swing(&sim, 1, 1200, 0, 0);
+    CHECK(sim.last_hitter == 0, "a swing peaking now, after the window, was a hit");
+    sim_on_swing(&sim, 1, 1200, 0, 200);
+    CHECK(sim.last_hitter == 1 && sim.vel.y < 0, "a late swing that peaked at contact didn't return the ball");
+    // ...played from the contact, so the ball is now in front of the player again
+    CHECK(sim_ball_past_line(&sim, 1) < 0, "the late hit left the ball behind the player (%.2f)",
+          sim_ball_past_line(&sim, 1));
+    // and the rally carries on: P2 (auto) returns it
+    int late_hits = run(60 * 3, NULL, EV_HIT);
+    CHECK(late_hits >= 1, "the rally stopped after a late hit");
+
     // A swing while the ball is still far away does nothing
     sim_init(&sim, only_p1, half);
     run(60 * 3, in_rally, EV_HIT);
-    sim_on_swing(&sim, 1, 1200, 0);
+    sim_on_swing(&sim, 1, 1200, 0, 0);
     CHECK(sim.last_hitter == 0, "a swing far from the ball was a hit");
+
+    // The serve alternates every point
+    sim_init(&sim, only_p1, half);
+    CHECK(sim.server == 0, "P1 serves first");
+    run(60 * 6, point_over, EV_HIT);
+    run(60 * 3, NULL, EV_HIT);
+    CHECK(sim.state == GS_SERVE_WAIT && sim.server == 1, "P2 didn't get the next serve (state %d, server %d)",
+          sim.state, sim.server);
+    sim_on_swing(&sim, 1, 1200, 0, 0);
+    CHECK(sim.state == GS_RALLY && sim.last_hitter == 1, "P2's swing didn't serve");
 
     // A controlled server serves with the button, not by itself
     sim_init(&sim, always, half);

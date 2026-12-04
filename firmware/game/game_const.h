@@ -1,7 +1,8 @@
 /**
  * ECE 5730 Final Project: court, physics and gameplay constants.
  *
- * C port of web/src/game/constants.ts. The game runs in the world frame
+ * Ported from the web app's constants.ts (the web app was removed on
+ * 2026-12-03; it is in git history). The game runs in the world frame
  * (meters, seconds): x across the court (+ right as seen from the camera),
  * y along it from the near baseline (0) to the far baseline (COURT_L), z up.
  * Index 0 is player 1 (near side), index 1 is player 2 (far side).
@@ -79,6 +80,11 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 // Hit window: a swing counts while the ball is within this distance of the
 // player's contact point
 #define HIT_ZONE_M        1.5f
+// A remote sends its swing when the swing ends, up to ~250 ms after the peak
+// (the moment that counts), so the game judges a swing against where the ball
+// was at the peak. It keeps this much ball history for that, and waits this
+// long after the ball leaves the hit window before giving the point away.
+#define SWING_LATE_MS     300.0
 // Shot direction (Patrick's hardware tests): gyro X at the swing's peak
 // acceleration beyond +/-AIM_DEADBAND_DPS sends the ball HIT_ANGLE_DEG to the
 // player's left (+) or right (-); inside it, straight

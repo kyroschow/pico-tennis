@@ -1,7 +1,7 @@
 /**
  * ECE 5730 Final Project: draws the game on VGA (640x480, 16 colors) with
  * Hunter Adams' vga16_graphics_v3 driver. The native version of the web
- * app's Three.js scene (web/src/scene/) and HUD (web/src/hud.ts).
+ * app's Three.js scene and HUD (the web app was removed on 2026-12-03).
  */
 
 /*
