@@ -3,10 +3,10 @@
 Decided 2026-11-19. The **console is a Pico 2 W (RP2350)** and the two
 **remotes are Pico W (RP2040)**. The console runs the whole game natively. The
 web app that ran the game in a browser was removed on 2026-12-03 (it's in git
-history before then). **The link is moving from WiFi to Bluetooth LE**
-(decided 2026-12-04, not built yet): see
-[Bluetooth LE link](#bluetooth-le-link-planned-replaces-wifi). The WiFi
-descriptions below are what runs today.
+history before then). **The link is Bluetooth LE** (2026-12-04, branch
+`bluetooth-le`; one remote runs on hardware, 2026-12-05): see
+[Bluetooth LE link](#bluetooth-le-link-planned-replaces-wifi). Older sections
+below that mention WiFi, UDP or heartbeats describe the WiFi link it replaced.
 
 - **Remotes (Pico W).** Detect swings with an MPU6050 (Patrick's |accel| detector,
   gyro X for the direction) and send them over WiFi (UDP), with the serve button and
@@ -145,9 +145,16 @@ The SDK allows one `PICO_BOARD` per build directory.
 
 ## Bluetooth LE link (planned, replaces WiFi)
 
-Decided 2026-12-04: the remotes and the console will talk over **Bluetooth LE**
-instead of WiFi. Nothing is built yet. Until it is, everything above that says
-WiFi, UDP or access point still describes the code.
+Decided 2026-12-04: the remotes and the console talk over **Bluetooth LE**
+instead of WiFi. **Implemented the same day** on branch `bluetooth-le`, as
+designed below, with the attribute handles fixed at compile time (no
+discovery). First hardware run 2026-12-05: the console and P1 connect at a
+7.5 ms interval, with P1's poses arriving about 100 a second and no packets
+refused or dropped. P2 hasn't run on it yet, so two connections at once (the
+skipped phase 0 spike) are still untested. Core 1 on both boards calls
+`flash_safe_execute_core_init()` first: BTstack writes its keys to flash, and
+without it core 0 fails a Debug-build assert and dies. Temporary per-packet and connection logs are on
+(`LOG_PACKETS` in `console.c`; see `firmware/README.md`, "Debug logs").
 
 ### Why
 

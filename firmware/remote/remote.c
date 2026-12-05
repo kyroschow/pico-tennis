@@ -1,13 +1,13 @@
 /**
  * ECE 5730 Final Project: tennis remote (one per player, Pico W).
- * Based on Hunter Adams' MPU6050 IMU demo (vha3@cornell.edu) and the
- * WiFi/UDP demo (Andrew McDonnell, Bruce Land).
+ * Based on Hunter Adams' MPU6050 IMU demo (vha3@cornell.edu) and his
+ * Bluetooth GATT server demo.
  *
- * Joins the console's access point, samples the IMU at 1 kHz, runs a
- * complementary filter for orientation, detects swings from the total
- * acceleration, and sends a small UDP packet to the console for each swing,
- * serve-button press and heartbeat. The serve button also power-cycles the
- * IMU, which recovers one that has stopped answering.
+ * A Bluetooth LE peripheral that the console connects to. Samples the IMU at
+ * 1 kHz, runs a Mahony filter for orientation, detects swings from the total
+ * acceleration, and notifies the console of each swing, serve-button press
+ * and pose, plus a status once a second. The serve button also power-cycles
+ * the IMU, which recovers one that has stopped answering.
  * Build tennis_remote_p1 or tennis_remote_p2; the only difference is PLAYER_ID.
  *
  * HARDWARE CONNECTIONS
@@ -21,7 +21,7 @@
  *  - GPIO 0/1 --> UART0 TX/RX, 115200 baud, debug printout
  *
  * RESOURCES USED
- *  - Core 0: CYW43 + lwIP (background IRQ), protothreads for networking
+ *  - Core 0: CYW43 + BTstack (background IRQ), protothreads for the link
  *  - Core 1: PWM slice 2 wrap interrupt at 1 kHz for the IMU (no PWM pins used);
  *    between interrupts, the IMU dashboard stream over USB (web/, the dashboard)
  *  - I2C0 at 400 kHz
@@ -65,6 +65,11 @@ LED flash per heartbeat sent; and
 the racket tracking: the Mahony filter (imu_filter.c) in place of the
 complementary filter in the ISR, and PKT_POSE at POSE_HZ.
 
+On 2026-12-04 Claude Code replaced WiFi/UDP with Bluetooth LE: the remote is
+a GATT server (common/tennis.gatt) whose packets go out as notifications,
+following Hunter Adams' GATT server demo. The WiFi/UDP demo's receive callback
+and send pattern are gone; the haptic packet now arrives as a GATT write.
+
 The complementary filter follows the form used in Lab 3.
 */
 
@@ -75,6 +80,7 @@ The complementary filter follows the form used in Lab 3.
 // Include PICO libraries
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
+#include "pico/flash.h"
 #include "pico/sync.h"
 #include "pico/util/queue.h"
 // Include hardware libraries
@@ -87,11 +93,13 @@ The complementary filter follows the form used in Lab 3.
 #include "hardware/watchdog.h"
 #include "hardware/structs/vreg_and_chip_reset.h"
 // ################### END AI-GENERATED CODE ###################
-// LWIP libraries
-#include "lwip/pbuf.h"
-#include "lwip/udp.h"
+// ################## BEGIN AI-GENERATED CODE ##################
+// Bluetooth LE (BTstack, through the CYW43 driver)
+#include "pico/cyw43_arch.h"
+#include "btstack.h"
+#include "tennis_ble.h"
+// ################### END AI-GENERATED CODE ###################
 // Include custom libraries
-#include "connect.h"
 #include "mpu6050.h"
 // ################## BEGIN AI-GENERATED CODE ##################
 #include "imu_filter.h"
@@ -233,39 +241,16 @@ static uint32_t dash_dropped = 0 ;   // entries lost because the queue was full
 // Serve button event, set by the button thread, cleared by the send thread
 volatile bool button_event = false ;
 
-// UDP: one PCB for sending to and receiving from the console
-static struct udp_pcb *remote_pcb ;
-static ip_addr_t console_addr ;
 // ################## BEGIN AI-GENERATED CODE ##################
-// For the status line: UDP packets handed to lwIP, and ones it refused
+// For the status line: packets handed to BTstack, and ones it refused
 static uint32_t packets_sent = 0, packets_failed = 0 ;
-// Link diagnostics, also sent to the console in each heartbeat (tennis_net.h)
-static volatile int32_t link_rssi = 0 ;   // dBm, updated once a second
-static uint16_t reset_cause = 0 ;         // TENNIS_RESET_* bits, read at boot
-static int last_send_err = 0 ;            // lwIP error of the last failed send
-static uint32_t hb_max_gap_ms = 0 ;       // longest gap between heartbeats this second
-
-// The onboard LED (on the WiFi chip) flashes for LED_PULSE_MS each time a
-// heartbeat is sent successfully, so a missing heartbeat is a missing flash.
-// While joining WiFi, connect.h uses it to show the join instead.
-#define LED_PULSE_MS 30
+static int last_send_err = 0 ;             // BTstack error of the last refused notification
+static uint16_t reset_cause = 0 ;          // TENNIS_RESET_* bits, read at boot
+static volatile uint32_t isr_us_last = 0 ; // longest IMU ISR in the last full second, us
 
 // Timestamped event line: [ms since boot] P<n> ...
 #define LOG(fmt, ...) printf("[%7lu] P%d " fmt "\n", (unsigned long)to_ms_since_boot(get_absolute_time()), \
                              PLAYER_ID, ##__VA_ARGS__)
-
-static const char *lwip_err_name(int e)
-{
-    switch (e) {
-    case ERR_MEM: return "out of memory" ;
-    case ERR_BUF: return "buffer error" ;
-    case ERR_RTE: return "no route (no IP / link down)" ;
-    case ERR_IF:  return "netif error" ;
-    case ERR_CONN: return "not connected" ;
-    case ERR_ARG: return "bad argument" ;
-    default: return "other" ;
-    }
-}
 // ################### END AI-GENERATED CODE ###################
 static uint8_t tx_seq = 0 ;
 
@@ -430,99 +415,261 @@ static int64_t haptic_off(alarm_id_t id, void *user_data)
     return 0 ; // don't reschedule
 }
 
-// Runs in the lwIP background interrupt: keep it short
-static void udp_recv_callback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
-                              const ip_addr_t *addr, u16_t port)
+// Bluetooth LE peripheral. BTstack runs in the CYW43 driver's background
+// interrupt on core 0; the protothreads (also core 0) take its lock before
+// touching anything below or calling BTstack.
+static const char *ble_name = PLAYER_ID == 1 ? TENNIS_BLE_NAME_P1 : TENNIS_BLE_NAME_P2 ;
+static hci_con_handle_t ble_con = HCI_CON_HANDLE_INVALID ;  // the console, when connected
+static volatile bool ble_connected = false ;   // a console is connected
+static volatile bool ble_notify_on = false ;   // ... and has turned TX notifications on
+static volatile uint16_t ble_interval = 0 ;    // the connection interval, 1.25 ms units
+static btstack_packet_callback_registration_t hci_callback ;
+
+// Outgoing packets, waiting for BTstack to say it can send (ATT_EVENT_CAN_SEND_NOW).
+// Swings, presses and the status go in order; a pose waiting to go out is
+// replaced by a newer one, so poses never hold up a swing.
+#define TX_QUEUE_SIZE 8
+static tennis_pkt_t tx_queue[TX_QUEUE_SIZE] ;
+static int tx_head = 0, tx_tail = 0 ;
+static tennis_pkt_t tx_pose ;
+static bool tx_pose_waiting = false ;
+static bool tx_requested = false ;              // a can-send-now event is on its way
+static volatile uint32_t tx_dropped = 0 ;       // packets dropped: queue full, or not connected
+
+static void ble_lock(void) { async_context_acquire_lock_blocking(cyw43_arch_async_context()) ; }
+static void ble_unlock(void) { async_context_release_lock(cyw43_arch_async_context()) ; }
+
+// With the lock held: ask BTstack for a chance to send, if there's anything to send
+static void tx_kick(void)
 {
-    if (p == NULL) return ;
-    tennis_pkt_t pkt ;
-    if (p->tot_len == sizeof(pkt)) {
-        pbuf_copy_partial(p, &pkt, sizeof(pkt), 0) ;
+    if (tx_requested || !ble_notify_on) return ;
+    if (tx_head == tx_tail && !tx_pose_waiting) return ;
+    tx_requested = true ;
+    att_server_request_can_send_now_event(ble_con) ;
+}
+
+// Queue a swing, press or status for the console (from a protothread)
+static void send_event(const tennis_pkt_t *pkt)
+{
+    ble_lock() ;
+    int next = (tx_head + 1) % TX_QUEUE_SIZE ;
+    if (!ble_notify_on || next == tx_tail) {
+        tx_dropped++ ;
+    } else {
+        tx_queue[tx_head] = *pkt ;
+        tx_head = next ;
+        tx_kick() ;
+    }
+    ble_unlock() ;
+}
+
+// Hand the console the newest pose (from a protothread)
+static void send_pose(const tennis_pkt_t *pkt)
+{
+    ble_lock() ;
+    if (ble_notify_on) {
+        tx_pose = *pkt ;
+        tx_pose_waiting = true ;
+        tx_kick() ;
+    }
+    ble_unlock() ;
+}
+
+static void tx_clear(void)
+{
+    tx_head = tx_tail = 0 ;
+    tx_pose_waiting = false ;
+    tx_requested = false ;
+}
+
+// BTstack can send: one notification, then ask again if more is waiting
+static void tx_can_send_now(void)
+{
+    tx_requested = false ;
+    if (!ble_notify_on) return ;
+    tennis_pkt_t out ;
+    if (tx_head != tx_tail) {
+        out = tx_queue[tx_tail] ;
+        tx_tail = (tx_tail + 1) % TX_QUEUE_SIZE ;
+    } else if (tx_pose_waiting) {
+        out = tx_pose ;
+        tx_pose_waiting = false ;
+    } else {
+        return ;
+    }
+    // The header goes on as it's sent, so seq counts packets actually sent
+    // (a replaced pose doesn't leave a gap)
+    out.magic = TENNIS_MAGIC ;
+    out.player = PLAYER_ID ;
+    out.seq = tx_seq++ ;
+    if (out.type == PKT_SWING)
+        SWING_AGE_MS(&out) = (int16_t)(to_ms_since_boot(get_absolute_time()) - out.remote_ms) ;
+    uint8_t err = att_server_notify(ble_con, TENNIS_TX_VALUE_HANDLE, (const uint8_t *)&out, sizeof(out)) ;
+    if (err == ERROR_CODE_SUCCESS) packets_sent++ ;
+    else { packets_failed++ ; last_send_err = err ; }
+    tx_kick() ;
+}
+
+// The console reads TX: nothing to read (it's for notifications)
+static uint16_t att_read_callback(hci_con_handle_t con, uint16_t handle, uint16_t offset,
+                                  uint8_t *buffer, uint16_t buffer_size)
+{
+    (void)con ; (void)handle ; (void)offset ; (void)buffer ; (void)buffer_size ;
+    return 0 ;
+}
+
+// The console writes: TX's notification switch, or a packet on RX (a haptic buzz)
+static int att_write_callback(hci_con_handle_t con, uint16_t handle, uint16_t mode, uint16_t offset,
+                              uint8_t *buffer, uint16_t buffer_size)
+{
+    (void)mode ; (void)offset ;
+    if (handle == TENNIS_TX_CCCD_HANDLE && buffer_size >= 2) {
+        ble_notify_on = (little_endian_read_16(buffer, 0) & GATT_CLIENT_CHARACTERISTICS_CONFIGURATION_NOTIFICATION) != 0 ;
+        LOG("BLE: console turned notifications %s", ble_notify_on ? "ON: sending" : "off") ;
+        if (ble_notify_on) { ble_con = con ; tx_kick() ; }
+        else tx_clear() ;
+    } else if (handle == TENNIS_RX_VALUE_HANDLE && buffer_size == sizeof(tennis_pkt_t)) {
+        tennis_pkt_t pkt ;
+        memcpy(&pkt, buffer, sizeof(pkt)) ;
         if (pkt.magic == TENNIS_MAGIC && pkt.type == PKT_HAPTIC) {
             gpio_put(HAPTIC_PIN, 1) ;
             add_alarm_in_ms(pkt.duration_ms, haptic_off, NULL, true) ;
         }
     }
-    pbuf_free(p) ;
+    return 0 ;
 }
 
-static void remote_udp_init(void)
+static const char *disconnect_reason(uint8_t reason)
 {
-    // The console's DHCP server hands out its own address as the gateway
-    ip_addr_copy_from_ip4(console_addr, *netif_ip_gw4(netif_default)) ;
-
-    cyw43_arch_lwip_begin() ;
-    remote_pcb = udp_new_ip_type(IPADDR_TYPE_ANY) ;
-    if (remote_pcb == NULL || udp_bind(remote_pcb, IP_ANY_TYPE, TENNIS_UDP_PORT) != ERR_OK) {
-        printf("UDP setup failed\n") ;
-    } else {
-        udp_recv(remote_pcb, udp_recv_callback, NULL) ;
+    switch (reason) {
+    case ERROR_CODE_CONNECTION_TIMEOUT: return "supervision timeout: lost the other side" ;
+    case ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION: return "the other side hung up" ;
+    case ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST: return "this side hung up" ;
+    case ERROR_CODE_CONNECTION_FAILED_TO_BE_ESTABLISHED: return "never established" ;
+    default: return "other" ;
     }
-    cyw43_arch_lwip_end() ;
 }
 
-// Fill in the header fields and send one packet to the console
-// ################## BEGIN AI-GENERATED CODE ##################
-// Give a new packet its header: a resent copy keeps the same seq, so the
-// console can tell it's a duplicate
-static void stamp_packet(tennis_pkt_t *pkt)
+// Connection events (HCI) and the ATT server's events
+static void ble_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
 {
-    pkt->magic = TENNIS_MAGIC ;
-    pkt->player = PLAYER_ID ;
-    pkt->seq = tx_seq++ ;
-}
-// ################### END AI-GENERATED CODE ###################
-
-static void send_packet(tennis_pkt_t *pkt)
-{
-    // lwIP calls from thread context must hold the lwIP lock in threadsafe_background mode
-    cyw43_arch_lwip_begin() ;
-    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, sizeof(*pkt), PBUF_RAM) ;
-    if (p != NULL) {
-        memcpy(p->payload, pkt, sizeof(*pkt)) ;
-        err_t er = udp_sendto(remote_pcb, p, &console_addr, TENNIS_UDP_PORT) ;
-        pbuf_free(p) ;
-        // ################## BEGIN AI-GENERATED CODE ##################
-        // Failures are summed up once a second by protothread_print, not
-        // printed one by one (10 a second while the link is down)
-        if (er == ERR_OK) packets_sent++ ; else { packets_failed++ ; last_send_err = er ; }
-        // ################### END AI-GENERATED CODE ###################
-    } else {
-        // ################## BEGIN AI-GENERATED CODE ##################
-        packets_failed++ ;
-        last_send_err = ERR_MEM ;
-        // ################### END AI-GENERATED CODE ###################
+    (void)channel ; (void)size ;
+    if (packet_type != HCI_EVENT_PACKET) return ;
+    switch (hci_event_packet_get_type(packet)) {
+    case BTSTACK_EVENT_STATE:
+        if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING) {
+            bd_addr_t addr ;
+            gap_local_bd_addr(addr) ;
+            LOG("BLE: on, advertising as '%s' (%s)", ble_name, bd_addr_to_str(addr)) ;
+        }
+        break ;
+    case HCI_EVENT_META_GAP:
+        if (hci_event_gap_meta_get_subevent_code(packet) == GAP_SUBEVENT_LE_CONNECTION_COMPLETE) {
+            uint8_t status = gap_subevent_le_connection_complete_get_status(packet) ;
+            if (status != ERROR_CODE_SUCCESS) {
+                LOG("BLE: connection failed, status 0x%02x", status) ;
+                break ;
+            }
+            bd_addr_t peer ;
+            gap_subevent_le_connection_complete_get_peer_address(packet, peer) ;
+            ble_con = gap_subevent_le_connection_complete_get_connection_handle(packet) ;
+            ble_interval = gap_subevent_le_connection_complete_get_conn_interval(packet) ;
+            ble_connected = true ;
+            LOG("BLE: CONNECTED to %s (handle 0x%04x): interval %u.%02u ms, latency %u, timeout %u ms",
+                bd_addr_to_str(peer), ble_con, ble_interval * 125 / 100, 25 * (ble_interval & 3),
+                gap_subevent_le_connection_complete_get_conn_latency(packet),
+                gap_subevent_le_connection_complete_get_supervision_timeout(packet) * 10) ;
+        }
+        break ;
+    case HCI_EVENT_LE_META:
+        if (hci_event_le_meta_get_subevent_code(packet) == HCI_SUBEVENT_LE_CONNECTION_UPDATE_COMPLETE) {
+            ble_interval = hci_subevent_le_connection_update_complete_get_conn_interval(packet) ;
+            LOG("BLE: connection updated: interval %u.%02u ms, latency %u, timeout %u ms",
+                ble_interval * 125 / 100, 25 * (ble_interval & 3),
+                hci_subevent_le_connection_update_complete_get_conn_latency(packet),
+                hci_subevent_le_connection_update_complete_get_supervision_timeout(packet) * 10) ;
+        }
+        break ;
+    case HCI_EVENT_DISCONNECTION_COMPLETE: {
+        uint8_t reason = hci_event_disconnection_complete_get_reason(packet) ;
+        LOG("BLE: DISCONNECTED, reason 0x%02x (%s); advertising again", reason, disconnect_reason(reason)) ;
+        ble_con = HCI_CON_HANDLE_INVALID ;
+        ble_connected = false ;
+        ble_notify_on = false ;
+        ble_interval = 0 ;
+        tx_clear() ;
+        break ;
     }
-    cyw43_arch_lwip_end() ;
+    case ATT_EVENT_CAN_SEND_NOW:
+        tx_can_send_now() ;
+        break ;
+    default:
+        break ;
+    }
 }
 
-// Sends swings as soon as core 1 detects them, button presses, and a heartbeat.
-// Swings and presses go out EVENT_SENDS times (same seq), EVENT_RESEND_MS
-// apart, so one lost packet doesn't lose the swing.
+// Start BTstack: the GATT server, and advertising until the console connects
+// (BTstack advertises again by itself after a disconnect)
+static void ble_init(void)
+{
+    l2cap_init() ;
+    sm_init() ;
+    att_server_init(profile_data, att_read_callback, att_write_callback) ;
+    hci_callback.callback = &ble_packet_handler ;
+    hci_add_event_handler(&hci_callback) ;
+    att_server_register_packet_handler(ble_packet_handler) ;
+
+    // Advertising data: flags, and the name the console looks for
+    static uint8_t adv_data[31] ;
+    int name_len = strlen(ble_name) ;
+    int n = 0 ;
+    adv_data[n++] = 2 ;
+    adv_data[n++] = BLUETOOTH_DATA_TYPE_FLAGS ;
+    adv_data[n++] = 0x06 ;   // general discoverable, no BR/EDR
+    adv_data[n++] = name_len + 1 ;
+    adv_data[n++] = BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME ;
+    memcpy(&adv_data[n], ble_name, name_len) ;
+    n += name_len ;
+    bd_addr_t null_addr = { 0 } ;
+    // Connectable undirected advertising (ADV_IND) on all three channels
+    gap_advertisements_set_params(TENNIS_ADV_INTERVAL, TENNIS_ADV_INTERVAL, 0, 0, null_addr, 0x07, 0x00) ;
+    gap_advertisements_set_data(n, adv_data) ;
+    gap_advertisements_enable(1) ;
+
+    hci_power_control(HCI_POWER_ON) ;
+}
+
+// The onboard LED: blinks while waiting for the console, on while connected
+// and sending
+static PT_THREAD (protothread_led(struct pt *pt))
+{
+    PT_BEGIN(pt) ;
+    static bool on = false ;
+    while (1) {
+        PT_YIELD_usec(250000) ;
+        bool want = ble_notify_on ? true : !on ;
+        if (want != on) {
+            on = want ;
+            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on) ;
+        }
+    }
+    PT_END(pt) ;
+}
+
+// Queues swings as soon as core 1 detects them, button presses, each new
+// pose, and the once-a-second status, for BTstack to send. No resends: the
+// BLE link layer retries until a packet gets through.
 static PT_THREAD (protothread_send(struct pt *pt))
 {
     PT_BEGIN(pt) ;
-    static uint32_t next_heartbeat_ms = 0, last_heartbeat_ms = 0 ;
+    static uint32_t next_status_ms = 0 ;
     static tennis_pkt_t pkt, event ;
-    static int sends ;
-    static bool have_event ;
     static uint32_t pose_seq_sent = 0 ;
     static bool bias_announced = false ;
-    static bool led_on = false ;
-    static uint32_t led_off_ms = 0 ;
-
-    // Joined: the LED now shows heartbeats, so start dark
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0) ;
 
     while (1) {
         PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event || pose_seq != pose_seq_sent ||
-                           to_ms_since_boot(get_absolute_time()) >= next_heartbeat_ms ||
-                           (led_on && to_ms_since_boot(get_absolute_time()) >= led_off_ms)) ;
-
-        if (led_on && to_ms_since_boot(get_absolute_time()) >= led_off_ms) {
-            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0) ;
-            led_on = false ;
-        }
+                           to_ms_since_boot(get_absolute_time()) >= next_status_ms) ;
 
         // A new pose from the ISR: copy it (retrying if the ISR wrote it
         // meanwhile) and send it
@@ -546,8 +693,7 @@ static PT_THREAD (protothread_send(struct pt *pt))
             pkt.type = PKT_POSE ;
             pkt.remote_ms = snap.sample_ms ;
             pose_pack(&pkt, snap.q.w, snap.q.x, snap.q.y, snap.q.z, snap.max_gyro_dps, snap.flags) ;
-            stamp_packet(&pkt) ;
-            send_packet(&pkt) ;
+            send_pose(&pkt) ;
             // The first still second measures the gyro bias: the racket shows
             // the remote's real direction from here on. Buzz to say so.
             if ((snap.flags & POSE_BIAS_VALID) && !bias_announced) {
@@ -558,55 +704,30 @@ static PT_THREAD (protothread_send(struct pt *pt))
             }
         }
 
-        have_event = false ;
         if (queue_try_remove(&swing_queue, &event)) {
-            have_event = true ;
-            printf("SWING %d dps (peak %u mg), gyro X %d dps, %u ms\n",
-                   event.peak_dps, event.peak_mg, event.aim_dps, event.duration_ms) ;
+            LOG("SWING %d dps (peak %u mg), gyro X %d dps, %u ms%s", event.peak_dps, event.peak_mg,
+                event.aim_dps, event.duration_ms, ble_notify_on ? "" : " -- no console connected, not sent") ;
+            send_event(&event) ;
         } else if (button_event) {
             button_event = false ;
             memset(&event, 0, sizeof(event)) ;
             event.type = PKT_BUTTON ;
             event.remote_ms = to_ms_since_boot(get_absolute_time()) ;
-            have_event = true ;
-        }
-        if (have_event) {
-            stamp_packet(&event) ;
-            for (sends = 0 ; sends < EVENT_SENDS ; sends++) {
-                if (sends > 0) PT_YIELD_usec(EVENT_RESEND_MS * 1000) ;
-                if (event.type == PKT_SWING)
-                    SWING_AGE_MS(&event) = (int16_t)(to_ms_since_boot(get_absolute_time()) - event.remote_ms) ;
-                send_packet(&event) ;
-            }
+            LOG("serve button%s", ble_notify_on ? "" : " -- no console connected, not sent") ;
+            send_event(&event) ;
         }
 
         uint32_t now = to_ms_since_boot(get_absolute_time()) ;
-        if (now >= next_heartbeat_ms) {
-            next_heartbeat_ms = now + HEARTBEAT_MS ;
-            // A late heartbeat means this core was held up (a blocking printf,
-            // an lwIP call): the console sees silence even with a good link
-            uint32_t gap = last_heartbeat_ms ? now - last_heartbeat_ms : HEARTBEAT_MS ;
-            last_heartbeat_ms = now ;
-            if (gap > hb_max_gap_ms) hb_max_gap_ms = gap ;
-            if (gap > 3 * HEARTBEAT_MS) LOG("heartbeat %lu ms late: core 0 was held up", (unsigned long)(gap - HEARTBEAT_MS)) ;
+        if (now >= next_status_ms) {
+            next_status_ms = now + STATUS_MS ;
             memset(&pkt, 0, sizeof(pkt)) ;
-            pkt.type = PKT_HEARTBEAT ;
+            pkt.type = PKT_STATUS ;
             pkt.remote_ms = now ;
-            pkt.pitch_cdeg = (int16_t)(pitch_deg * 100) ;
-            pkt.roll_cdeg = (int16_t)(roll_deg * 100) ;
-            HB_RSSI(&pkt) = (int16_t)link_rssi ;
-            HB_RESET(&pkt) = reset_cause ;
-            HB_GAP_MS(&pkt) = (int16_t)(gap > 32767 ? 32767 : gap) ;
-            HB_SEND_FAILS(&pkt) = (uint16_t)packets_failed ;
-            stamp_packet(&pkt) ;
-            uint32_t failed_before = packets_failed ;
-            send_packet(&pkt) ;
-            // Flash only for a heartbeat that went out: no flash = not sent
-            if (packets_failed == failed_before) {
-                cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1) ;
-                led_on = true ;
-                led_off_ms = now + LED_PULSE_MS ;
-            }
+            STATUS_RESET(&pkt) = reset_cause ;
+            STATUS_WHO_AM_I(&pkt) = (int16_t)(imu_ready ? imu_who_am_i : -1) ;
+            STATUS_ISR_US(&pkt) = (int16_t)(isr_us_last > 32767 ? 32767 : isr_us_last) ;
+            STATUS_TX_DROPPED(&pkt) = (uint16_t)tx_dropped ;
+            if (ble_notify_on) send_event(&pkt) ;
         }
     }
     PT_END(pt) ;
@@ -676,28 +797,19 @@ static PT_THREAD (protothread_print(struct pt *pt))
     PT_BEGIN(pt) ;
     static int n = 0 ;
     static uint32_t cycles_seen = 0 ;
-    static int last_link = -100, last_tcpip = -100 ;
-    static uint32_t last_ip = 0, fails_reported = 0 ;
+    static uint32_t fails_reported = 0, dropped_reported = 0 ;
     while (1) {
         PT_YIELD_usec(100000) ;
-        // WiFi events, as they happen (polled at 10 Hz): the radio's join state,
-        // the IP layer's state, and the address
-        int link_now = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) ;
-        int tcpip_now = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) ;
-        uint32_t ip_now = ip4_addr_get_u32(netif_ip4_addr(netif_default)) ;
-        if (link_now != last_link || tcpip_now != last_tcpip || ip_now != last_ip) {
-            LOG("WiFi radio: %s, IP layer: %s, IP %s, RSSI %ld dBm",
-                wifi_link_name(link_now), tcpip_link_name(tcpip_now), ip4addr_ntoa(netif_ip4_addr(netif_default)),
-                (long)link_rssi) ;
-            last_link = link_now ;
-            last_tcpip = tcpip_now ;
-            last_ip = ip_now ;
-        }
-        // Failed sends, summed up once a second
+        // Refused sends and dropped packets, summed up once a second
         if (n % 10 == 0 && packets_failed != fails_reported) {
-            LOG("%lu sends failed in the last second (last: %d, %s)",
-                (unsigned long)(packets_failed - fails_reported), last_send_err, lwip_err_name(last_send_err)) ;
+            LOG("%lu notifications refused by BTstack in the last second (last error 0x%02x)",
+                (unsigned long)(packets_failed - fails_reported), last_send_err) ;
             fails_reported = packets_failed ;
+        }
+        if (n % 10 == 0 && tx_dropped != dropped_reported) {
+            LOG("%lu packets dropped in the last second (send queue full, or no console connected)",
+                (unsigned long)(tx_dropped - dropped_reported)) ;
+            dropped_reported = tx_dropped ;
         }
         // Report each IMU power cycle once it's done
         if (imu_power_cycles != cycles_seen) {
@@ -705,25 +817,21 @@ static PT_THREAD (protothread_print(struct pt *pt))
             printf("P%d IMU power-cycled: %s (WHO_AM_I %d)\n", PLAYER_ID,
                    imu_ready ? "ready" : "NOT RESPONDING", imu_who_am_i) ;
         }
-        // Once a second, the WiFi link and IMU state (also the first thing to
+        // Once a second, the link and IMU state (also the first thing to
         // check when the console doesn't see this remote)
         if (n++ % 10 == 0) {
-            int link = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) ;
-            int32_t rssi = 0 ;
-            cyw43_arch_lwip_begin() ;
-            if (cyw43_wifi_get_rssi(&cyw43_state, &rssi) == 0) link_rssi = rssi ;
-            cyw43_arch_lwip_end() ;
-            printf("[%7lu] P%d WiFi %s, RSSI %ld dBm, IP %s, sent %lu packets (%lu failed), "
-                   "longest heartbeat gap %lu ms, IMU ISR max %lu us, IMU %s (WHO_AM_I %d)\n",
+            uint16_t iv = ble_interval ;
+            printf("[%7lu] P%d BLE %s, interval %u.%02u ms, sent %lu (refused %lu, dropped %lu), "
+                   "IMU ISR max %lu us, IMU %s (WHO_AM_I %d)\n",
                    (unsigned long)to_ms_since_boot(get_absolute_time()), PLAYER_ID,
-                   link == CYW43_LINK_UP ? "up" : link == CYW43_LINK_JOIN ? "joined, no IP" :
-                   link == CYW43_LINK_NOIP ? "no IP" : link == CYW43_LINK_BADAUTH ? "bad password" :
-                   link == CYW43_LINK_NONET ? "network not found" : "down",
-                   (long)rssi, ip4addr_ntoa(netif_ip_addr4(netif_default)),
-                   (unsigned long)packets_sent, (unsigned long)packets_failed,
-                   (unsigned long)hb_max_gap_ms, (unsigned long)isr_us_max, imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; serve button retries)",
+                   ble_notify_on ? "connected, sending" : ble_connected ? "connected, notifications off" :
+                   "advertising (no console)",
+                   iv * 125 / 100, 25 * (iv & 3),
+                   (unsigned long)packets_sent, (unsigned long)packets_failed, (unsigned long)tx_dropped,
+                   (unsigned long)isr_us_max,
+                   imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; serve button retries)",
                    imu_who_am_i) ;
-            hb_max_gap_ms = 0 ;
+            isr_us_last = isr_us_max ;
             isr_us_max = 0 ;
             if (!imu_ready) imu_print_check() ;
         }
@@ -1094,9 +1202,12 @@ static void imu_power_cycle(void)
 
 // Entry point for core 1: the IMU setup and interrupt run here, so a missing
 // or stuck IMU (an I2C call that never returns) can't stop core 0 from
-// joining WiFi and sending heartbeats
+// starting Bluetooth and talking to the console
 void core1_entry() {
     // ################## BEGIN AI-GENERATED CODE ##################
+    // Let core 0 pause this core while it writes flash: BTstack stores its
+    // keys there, and an unpaused core 1 fails an assert that stops core 0
+    flash_safe_execute_core_init() ;
     // main() switched the IMU's supply on; give it time to start
     sleep_ms(IMU_POWER_UP_MS) ;
     imu_filter_init(&imu_f) ;
@@ -1159,26 +1270,27 @@ int main() {
     sleep_ms(10) ;
     // start core 1
     // ################## BEGIN AI-GENERATED CODE ##################
-    // Core 1 (IMU and dashboard) starts before WiFi, so the dashboard works on
-    // a remote plugged into the laptop with no console running
+    // Core 1 (IMU and dashboard) starts before Bluetooth, so the dashboard
+    // works on a remote plugged into the laptop with no console running
     // ################### END AI-GENERATED CODE ###################
     multicore_reset_core1();
     multicore_launch_core1(core1_entry);
 
-    // Connect to WiFi (retries until the console's access point is up)
-    connectWifi(country, WIFI_SSID, WIFI_PASSWORD, auth) ;
-
     // ################## BEGIN AI-GENERATED CODE ##################
-    remote_udp_init() ;
-
-    // Swings detected while WiFi was still joining are stale by now
-    tennis_pkt_t stale ;
-    while (queue_try_remove(&swing_queue, &stale)) ;
+    // Bluetooth LE: advertise until the console connects. The protothreads
+    // run meanwhile; swings and presses are dropped until it does.
+    if (cyw43_arch_init()) {
+        printf("CYW43 (radio) init failed\n") ;
+        return 1 ;
+    }
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0) ;
+    ble_init() ;
     // ################### END AI-GENERATED CODE ###################
 
     // start core 0
     // ################## BEGIN AI-GENERATED CODE ##################
     pt_add_thread(protothread_send) ;
+    pt_add_thread(protothread_led) ;
     pt_add_thread(protothread_button) ;
     pt_add_thread(protothread_print) ;
     // ################### END AI-GENERATED CODE ###################

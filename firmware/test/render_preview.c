@@ -59,7 +59,7 @@ int main(int argc, char **argv)
     render_init();
     static sim_t sim;
     sim_init(&sim, is_controlled, mulberry32);
-    hud_status_t hud = { { false, false }, { 0, 0 }, 2 };
+    hud_status_t hud = { { false, false }, { 0, 0 }, { "connected", "searching" } };
     // Frames to keep: waiting to serve, the serve in flight, rally shots
     // from both ends, and a point won
     const int keep[] = { 40, 100, 124, 200, 218, 265, 330, 400, 700, 0 };

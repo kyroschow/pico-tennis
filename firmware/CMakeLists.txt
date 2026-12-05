@@ -1,8 +1,9 @@
 # firmware/ — the tennis project's Pico targets.
 #
-#   tennis_console      Pico 2 W: WiFi access point for the remotes, the game,
-#                       VGA drawing and DAC sound
-#   tennis_remote_p1/2  Pico W: MPU6050 + serve button + haptic motor, UDP
+#   tennis_console      Pico 2 W: Bluetooth LE central for the remotes, the
+#                       game, VGA drawing and DAC sound
+#   tennis_remote_p1/2  Pico W: MPU6050 + serve button + haptic motor,
+#                       Bluetooth LE peripheral
 #
 # Every image lands in build/firmware/<target>.elf, so VS Code's Run/Flash/
 # Debug work the same way for all three: pick the target in the CMake status
@@ -15,22 +16,18 @@
 # `cmake --build build` builds all three. The console's images are copied to
 # build/firmware/ next to the remotes'.
 #
-# Starts from Hunter Adams' and Bruce Land's demos (VGA_Graphics, WiFi/UDP,
-# Sensors/MPU6050_IMU_Demo, Lab 1 DDS) and the pico-examples access_point
-# demo (DHCP server).
+# Starts from Hunter Adams' and Bruce Land's demos (VGA_Graphics,
+# Bluetooth/GATT_Server and GATT_Client, Sensors/MPU6050_IMU_Demo, Lab 1 DDS).
 
 # ################## BEGIN AI-GENERATED CODE ##################
-# Address of the console's access point. The remotes don't need this: they
-# send to whatever gateway the console's DHCP server hands them.
-set(TENNIS_AP_IP 192.168.4.1)
-
-# Shared by every target: WiFi/packet definitions, lwipopts.h, protothreads
+# Shared by every target: the packet format, the GATT database, the BTstack
+# configuration, protothreads
 set(TENNIS_COMMON ${CMAKE_CURRENT_LIST_DIR}/common)
 # The game, in plain C (also built on the laptop by test/run.sh)
 set(TENNIS_GAME ${CMAKE_CURRENT_LIST_DIR}/game)
 
 if (NOT PICO_CYW43_SUPPORTED)
-    message(FATAL_ERROR "pico-tennis needs WiFi boards (pico_w for the remotes, pico2_w for the console); "
+    message(FATAL_ERROR "pico-tennis needs wireless boards (pico_w for the remotes, pico2_w for the console); "
                         "got PICO_BOARD=${PICO_BOARD}")
 endif()
 
@@ -53,7 +50,6 @@ if (PICO_PLATFORM MATCHES "rp2350")
             ${CMAKE_CURRENT_LIST_DIR}/console/racket_track.c
             ${CMAKE_CURRENT_LIST_DIR}/console/sound.c
             ${CMAKE_CURRENT_LIST_DIR}/console/VGA/vga16_graphics_v3.c
-            ${CMAKE_CURRENT_LIST_DIR}/console/dhcpserver/dhcpserver.c
             ${TENNIS_GAME}/physics.c
             ${TENNIS_GAME}/movement.c
             ${TENNIS_GAME}/sim.c
@@ -62,7 +58,6 @@ if (PICO_PLATFORM MATCHES "rp2350")
 
     target_include_directories(tennis_console PRIVATE
             ${CMAKE_CURRENT_LIST_DIR}/console
-            ${CMAKE_CURRENT_LIST_DIR}/console/dhcpserver
             ${TENNIS_COMMON}
             ${TENNIS_GAME}
             )
@@ -72,8 +67,15 @@ if (PICO_PLATFORM MATCHES "rp2350")
     pico_enable_stdio_usb(tennis_console 1)
     pico_enable_stdio_uart(tennis_console 1)
 
+    # The console is the central (btstack_config.h), and takes the attribute
+    # handles from the remotes' GATT database instead of discovering them
+    target_compile_definitions(tennis_console PRIVATE TENNIS_BLE_CENTRAL=1)
+    pico_btstack_make_gatt_header(tennis_console PRIVATE ${TENNIS_COMMON}/tennis.gatt)
+
     target_link_libraries(tennis_console PRIVATE
-            pico_cyw43_arch_lwip_threadsafe_background
+            pico_cyw43_arch_none
+            pico_btstack_ble
+            pico_btstack_cyw43
             pico_stdlib
             pico_multicore
             pico_sync
@@ -84,10 +86,6 @@ if (PICO_PLATFORM MATCHES "rp2350")
             hardware_irq
             hardware_timer
             hardware_sync
-            )
-
-    pico_configure_ip4_address(tennis_console PRIVATE
-            CYW43_DEFAULT_IP_AP_ADDRESS ${TENNIS_AP_IP}
             )
 
     pico_add_extra_outputs(tennis_console)
@@ -111,15 +109,18 @@ else()
                 )
 
         target_compile_definitions(${TARGET} PRIVATE PLAYER_ID=${PLAYER})
+        pico_btstack_make_gatt_header(${TARGET} PRIVATE ${TENNIS_COMMON}/tennis.gatt)
 
         # printf goes to both the UART and USB, so plugging a remote into the laptop
-        # shows its WiFi/IMU status without a debug probe. USB stdio also lets
+        # shows its link/IMU status without a debug probe. USB stdio also lets
         # picotool reboot it into BOOTSEL for flashing.
         pico_enable_stdio_usb(${TARGET} 1)
         pico_enable_stdio_uart(${TARGET} 1)
 
         target_link_libraries(${TARGET} PRIVATE
-                pico_cyw43_arch_lwip_threadsafe_background
+                pico_cyw43_arch_none
+                pico_btstack_ble
+                pico_btstack_cyw43
                 pico_stdlib
                 pico_multicore
                 pico_sync

@@ -26,7 +26,6 @@ code of the original console (draw_court(), draw_net(), draw_ball()).
 #include "VGA/vga16_graphics_v3.h"
 #include "pose.h"
 #include "render.h"
-#include "tennis_net.h"   // TENNIS_SSID
 
 #define SCREEN_W  640
 #define SCREEN_H  480
@@ -384,9 +383,8 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
         drawTextArial24(148, 8, text, WHITE, SURROUND_COLOR);
     }
 
-    // Who has joined the access point, bottom right
-    int len = snprintf(text, sizeof(text), "%d station%s on %s", h->stations, h->stations == 1 ? "" : "s",
-                       TENNIS_SSID);
+    // Each remote's Bluetooth link, bottom right
+    int len = snprintf(text, sizeof(text), "P1 %s  P2 %s", h->link[0], h->link[1]);
     drawTextGLCD((SCREEN_W - 8 - 6 * len) & ~1, SCREEN_H - 12, text, LIGHT_BLUE, SURROUND_COLOR);
 }
 

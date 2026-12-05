@@ -20,9 +20,9 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 
 // What the HUD shows besides the game
 typedef struct {
-    bool connected[2];      // remote heard from within REMOTE_TIMEOUT_MS
+    bool connected[2];      // remote's Bluetooth link is up
     int  last_swing_dps[2];
-    int  stations;          // stations on the access point
+    const char *link[2];    // each remote's link state, in words ("connected", "searching", ...)
 } hud_status_t;
 
 // A player's racket as their remote holds it (racket_track.c): its long axis

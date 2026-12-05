@@ -1,0 +1,22 @@
+// ECE 5730 Final Project: the remotes' GATT database (Bluetooth LE).
+//
+// Written by Claude Code (Anthropic, Claude Opus 5.5) on 2026-12-04, after
+// Hunter Adams' GATT server demo (Bluetooth/GATT_Server/server_demo_gattfile.gatt).
+//
+// Each remote is a GATT server with one tennis service. The console (GATT
+// client) is built from this same file, so it knows the handles below without
+// discovering them (tennis_net.h).
+//
+//   TX  remote -> console: one tennis_pkt_t (20 bytes) per notification
+//   RX  console -> remote: one tennis_pkt_t per write without response (PKT_HAPTIC)
+
+PRIMARY_SERVICE, GAP_SERVICE
+CHARACTERISTIC, GAP_DEVICE_NAME, READ, "PicoTennis remote"
+
+PRIMARY_SERVICE, GATT_SERVICE
+CHARACTERISTIC, GATT_DATABASE_HASH, READ,
+
+// The tennis service
+PRIMARY_SERVICE, 7e550000-4760-5730-a11c-7e9915000000
+CHARACTERISTIC, 7e550001-4760-5730-a11c-7e9915000000, READ | NOTIFY | DYNAMIC,
+CHARACTERISTIC, 7e550002-4760-5730-a11c-7e9915000000, WRITE_WITHOUT_RESPONSE | DYNAMIC,
