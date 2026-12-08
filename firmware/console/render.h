@@ -22,6 +22,11 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 typedef struct {
     bool connected[2];      // remote's Bluetooth link is up
     int  last_swing_dps[2];
+    // How each player's last swing went, and its peak's time from the planned
+    // contact (ms, + late) when a ball was coming
+    swing_result_t last_result[2];
+    int  last_timing_ms[2];
+    bool swung[2];          // false until their first swing
     const char *link[2];    // each remote's link state, in words ("connected", "searching", ...)
 } hud_status_t;
 

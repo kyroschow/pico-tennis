@@ -176,6 +176,10 @@ static queue_t input_queue;
 
 // Haptic requests, core 1 -> core 0 (BTstack stays on core 0): the player, 0 or 1
 static queue_t haptic_queue;
+// How the game judged each swing (core 1 -> core 0, which logs it: a printf
+// on core 1 holds the frame up for the UART and can make it miss the screen)
+typedef struct { uint8_t player; uint8_t result; int16_t timing_ms; } judged_t;
+static queue_t judged_queue;
 
 // The latest PKT_POSE per player, core 0 -> core 1, behind a spin lock (a
 // quaternion is four floats, so a plain copy could tear)
@@ -566,7 +570,7 @@ static PT_THREAD (protothread_net(struct pt *pt))
 {
     PT_BEGIN(pt);
     while (1) {
-        PT_YIELD_UNTIL(pt, rx_tail != rx_head || !queue_is_empty(&haptic_queue));
+        PT_YIELD_UNTIL(pt, rx_tail != rx_head || !queue_is_empty(&haptic_queue) || !queue_is_empty(&judged_queue));
 
         while (rx_tail != rx_head) {
             const rx_entry_t *e = &rx_ring[rx_tail];
@@ -632,6 +636,18 @@ static PT_THREAD (protothread_net(struct pt *pt))
 
         uint8_t hp;
         while (queue_try_remove(&haptic_queue, &hp)) remote_send_haptic(hp, HAPTIC_HIT_MS);
+
+        // How the game judged each swing: tune HIT_WINDOW_MS (game_const.h) from these
+        judged_t j;
+        while (queue_try_remove(&judged_queue, &j)) {
+            static const char *word[] = { "no ball coming", "serve", "HIT", "EARLY", "LATE" };
+            const char *w = j.result < 5 ? word[j.result] : "?";
+            if (j.result == SWING_HIT || j.result == SWING_EARLY || j.result == SWING_LATE)
+                LOG("P%d swing judged %s: peak %+d ms from the planned contact (window +/-%.0f ms, volley +/-%.0f)",
+                    j.player + 1, w, j.timing_ms, HIT_WINDOW_MS, VOLLEY_HIT_WINDOW_MS);
+            else
+                LOG("P%d swing judged: %s", j.player + 1, w);
+        }
     }
     PT_END(pt);
 }
@@ -702,12 +718,28 @@ static sim_t sim;   // core 1 only
 
 static float rand01(void) { return (float)rand() / ((float)RAND_MAX + 1.0f); }
 
+// Each player's last swing, for the HUD
+static swing_result_t last_result[2];
+static int last_timing_ms[2];
+static bool swung[2];
+
 static void handle_game_events(void)
 {
     game_event_t ev[SIM_MAX_EVENTS];
     int n = sim_take_events(&sim, ev, SIM_MAX_EVENTS);
     for (int i = 0; i < n; i++) {
         switch (ev[i].type) {
+        case EV_SWING: {
+            int p = ev[i].player;
+            last_result[p] = ev[i].result;
+            last_timing_ms[p] = (int)lroundf(ev[i].timing_ms);
+            swung[p] = true;
+            // Core 0 logs it (no printing on core 1)
+            int t = last_timing_ms[p] < -32768 ? -32768 : (last_timing_ms[p] > 32767 ? 32767 : last_timing_ms[p]);
+            judged_t j = { (uint8_t)p, (uint8_t)ev[i].result, (int16_t)t };
+            queue_try_add(&judged_queue, &j);
+            break;
+        }
         case EV_HIT:
             sound_play(SFX_HIT);
             // Buzz the hitter's remote on contact
@@ -788,6 +820,9 @@ static PT_THREAD (protothread_frame(struct pt *pt))
         for (int p = 0; p < 2; p++) {
             hud.connected[p] = remote_connected(p);
             hud.last_swing_dps[p] = remote_last_swing_dps[p];
+            hud.last_result[p] = last_result[p];
+            hud.last_timing_ms[p] = last_timing_ms[p];
+            hud.swung[p] = swung[p];
             hud.link[p] = link_state_name[links[p].state];
         }
         render_frame(&sim, &hud, rackets, dt_s);
@@ -847,6 +882,7 @@ int main(){
   gpio_put(FRAME_GPIO, 0);
   queue_init(&input_queue, sizeof(input_event_t), 16);
   queue_init(&haptic_queue, sizeof(uint8_t), 8);
+  queue_init(&judged_queue, sizeof(judged_t), 8);
   critical_section_init(&pose_lock);
   racket_track_init(&trackers[0], (quat_t)RACKET_MOUNT_P1);
   racket_track_init(&trackers[1], (quat_t)RACKET_MOUNT_P2);

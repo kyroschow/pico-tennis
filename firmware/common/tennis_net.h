@@ -78,7 +78,7 @@ typedef struct __attribute__((packed)) {
     uint32_t remote_ms;    // sender's clock (ms since boot) when the event happened
     int16_t  peak_dps;     // SWING: strength, the peak |accel| mapped onto 300..1500 deg/s
                            // (remote.c, detect_swing), the scale the game expects
-    uint16_t duration_ms;  // SWING: time above the start threshold. HAPTIC: buzz length
+    uint16_t duration_ms;  // SWING: time from the start threshold until it was sent (the peak is over). HAPTIC: buzz length
     int16_t  pitch_cdeg;   // orientation at the event, hundredths of a degree
     int16_t  roll_cdeg;
     int16_t  aim_dps;      // SWING: gyro X at the peak |accel|, deg/s; + = left, - = right
@@ -102,8 +102,8 @@ _Static_assert(sizeof(tennis_pkt_t) == 20, "tennis_pkt_t must stay 20 bytes");
 // A SWING carries in pitch_cdeg, instead of the pitch, the ms from the
 // swing's peak |accel| (remote_ms) to the packet being handed to the radio.
 // The console subtracts it from the arrival time to judge the swing against
-// where the ball was at the peak (sim_on_swing). The swing is only sent when
-// it ends, up to ~200 ms after the peak.
+// where the ball was at the peak (sim_on_swing). The swing is sent once the
+// peak is over, usually a few tens of ms after it (at most SWING_MAX_MS).
 #define SWING_AGE_MS(pkt)   ((pkt)->pitch_cdeg)
 
 #define TENNIS_RESET_POWER    0x01  // power-on, or a brownout (the supply dipped)

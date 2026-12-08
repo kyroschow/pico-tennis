@@ -25,7 +25,7 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 typedef enum { GS_SERVE_WAIT, GS_RALLY, GS_POINT_OVER } game_state_t;
 
 typedef enum {
-    EV_SWING,   // every swing, hit or miss: player, peak_dps, aim_dps
+    EV_SWING,   // every swing, hit or miss: player, peak_dps, aim_dps, result, timing_ms
     EV_HIT,     // player
     EV_SERVE,   // player
     EV_BOUNCE,  // loud
@@ -34,11 +34,22 @@ typedef enum {
     EV_CHEER,
 } game_event_type_t;
 
+// What a swing did
+typedef enum {
+    SWING_NO_BALL,   // no ball coming to this player (they just hit, or between points)
+    SWING_SERVE,
+    SWING_HIT,
+    SWING_EARLY,     // before the hit window (for a groundstroke: or before the bounce)
+    SWING_LATE,      // after it
+} swing_result_t;
+
 typedef struct {
     game_event_type_t type;
     int   player;
     bool  loud;
     float peak_dps, aim_dps;
+    swing_result_t result;   // EV_SWING
+    float timing_ms;         // EV_SWING: the peak's time from the planned contact (+ late), if a ball was coming
 } game_event_t;
 
 #define SIM_MAX_EVENTS 16
@@ -50,10 +61,11 @@ typedef struct {
     vec3_t       ball;
     int          last_hitter, bounces;
     bool         has_plan[2], volley[2];
-    float        past[2];        // sim_ball_past_line() for each player
+    float        timing_ms[2];   // ms from each player's planned contact (+ after it), if has_plan
 } sim_snapshot_t;
 
-// Steps of history kept: SWING_LATE_MS (300 ms = 18 steps at 60 Hz) plus a margin
+// Steps of history kept: SWING_LATE_MS (200 ms = 12 steps at 60 Hz) plus a
+// margin for a swing that took longer to arrive
 #define SIM_HISTORY 24
 
 typedef struct {
@@ -83,8 +95,13 @@ typedef struct {
     contact_plan_t chase;
     double   chase_from_ms;
     float    serve_x;
-    // When the ball left the receiver's hit window (INFINITY while it hasn't)
+    // When the receiver's hit window closed (INFINITY while it hasn't)
     double   gone_at_ms;
+    // Where the ball is drawn: this far from the real ball at blend_from_ms,
+    // shrinking to nothing over BALL_BLEND_MS (a late hit or the serve toss
+    // moves the ball at once; the drawing catches up). sim_ball_drawn().
+    vec3_t   ball_lag;
+    double   blend_from_ms;
 
     // The last SIM_HISTORY steps, newest at history[history_head]
     sim_snapshot_t history[SIM_HISTORY];
@@ -108,8 +125,11 @@ void sim_step(sim_t *s);
 // A swing from player p's remote: strength (300..1500, from the peak
 // acceleration) and gyro X at that peak (+ left, - right). age_ms is how long
 // ago the peak was, in game time: the swing is judged against the ball as it
-// was then, and a hit is played from there and fast-forwarded to now.
-void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms);
+// was then, and a hit is played from there and fast-forwarded to now. Also
+// emits EV_SWING with the result.
+swing_result_t sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms);
+// Where to draw the ball: the real ball, plus what's left of a late hit's jump
+vec3_t sim_ball_drawn(const sim_t *s);
 // The serve button on player p's remote
 void sim_on_button(sim_t *s, int p);
 void sim_reset_score(sim_t *s);

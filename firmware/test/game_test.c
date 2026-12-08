@@ -97,8 +97,10 @@ static void test_sim(void)
     // A swing in the window returns the ball
     sim_init(&sim, only_p1, half);
     run(60 * 6, p1_near_contact, EV_HIT);
-    sim_on_swing(&sim, 1, 1200, 0, 0);
+    float early_by = (float)(sim.contact_at_ms[1] - sim.time_ms);
+    CHECK(sim_on_swing(&sim, 1, 1200, 0, 0) == SWING_HIT, "swing in the window (%.0f ms early) wasn't a hit", early_by);
     CHECK(sim.last_hitter == 1 && sim.vel.y < 0, "swing didn't return the ball");
+    CHECK(sim_on_swing(&sim, 1, 1200, 0, 0) == SWING_NO_BALL, "the hitter's second swing wasn't SWING_NO_BALL");
 
     // Gyro X aims: player 1 faces -y, so their left is +x
     float vx[3];
@@ -111,30 +113,52 @@ static void test_sim(void)
     }
     CHECK(vx[0] > 1 && fabsf(vx[1]) < 1e-3f && vx[2] < -1, "aim vx %.2f %.2f %.2f", vx[0], vx[1], vx[2]);
 
-    // A swing that arrives late is judged at its peak: 200 ms after the ball
-    // passed the contact point, out of the window by now but not at the peak
+    // A swing that arrives late is judged at its peak: 200 ms after the
+    // planned contact, out of the window by now but not at the peak
     sim_init(&sim, only_p1, half);
     run(60 * 6, p1_at_contact, EV_HIT);
     run(12, NULL, EV_HIT);
-    CHECK(sim_ball_past_line(&sim, 1) > HIT_ZONE_M, "the ball is still in the window (%.2f)",
-          sim_ball_past_line(&sim, 1));
+    float since = (float)(sim.time_ms - sim.contact_at_ms[1]);
+    CHECK(since > HIT_WINDOW_MS, "still in the window (%.0f ms after the contact)", since);
     CHECK(sim.state == GS_RALLY, "the point was given before a late swing could arrive");
-    sim_on_swing(&sim, 1, 1200, 0, 0);
-    CHECK(sim.last_hitter == 0, "a swing peaking now, after the window, was a hit");
-    sim_on_swing(&sim, 1, 1200, 0, 200);
+    CHECK(sim_on_swing(&sim, 1, 1200, 0, 0) == SWING_LATE && sim.last_hitter == 0,
+          "a swing peaking now, after the window, wasn't SWING_LATE");
+    int n = sim_take_events(&sim, ev, SIM_MAX_EVENTS);
+    CHECK(n == 1 && ev[0].type == EV_SWING && ev[0].result == SWING_LATE && fabsf(ev[0].timing_ms - since) < DT_MS,
+          "late swing event: %d events, result %d, timing %.0f ms (want %.0f)", n, n ? (int)ev[0].result : -1,
+          n ? ev[0].timing_ms : 0, since);
+    vec3_t drawn = sim_ball_drawn(&sim);
+    CHECK(sim_on_swing(&sim, 1, 1200, 0, since) == SWING_HIT, "a late swing that peaked at contact wasn't a hit");
     CHECK(sim.last_hitter == 1 && sim.vel.y < 0, "a late swing that peaked at contact didn't return the ball");
     // ...played from the contact, so the ball is now in front of the player again
     CHECK(sim_ball_past_line(&sim, 1) < 0, "the late hit left the ball behind the player (%.2f)",
           sim_ball_past_line(&sim, 1));
+    // The drawn ball doesn't jump: it starts where it was drawn, glides onto
+    // the new path in steps much smaller than the jump, and is on it after
+    // BALL_BLEND_MS
+    vec3_t d0 = sim_ball_drawn(&sim);
+    float jump = hypotf(hypotf(sim.ball.x - drawn.x, sim.ball.y - drawn.y), sim.ball.z - drawn.z);
+    CHECK(hypotf(d0.x - drawn.x, d0.y - drawn.y) < 1e-4f && fabsf(d0.z - drawn.z) < 1e-4f, "the drawn ball jumped");
+    CHECK(jump > 1, "the late hit moved the ball only %.2f m: nothing to smooth", jump);
+    float max_step = 0;
+    for (int i = 0; i < (int)(BALL_BLEND_MS / DT_MS) + 1; i++) {
+        sim_step(&sim);
+        vec3_t d1 = sim_ball_drawn(&sim);
+        float st = hypotf(hypotf(d1.x - d0.x, d1.y - d0.y), d1.z - d0.z);
+        if (st > max_step) max_step = st;
+        d0 = d1;
+    }
+    CHECK(max_step < jump / 2, "the drawn ball moved %.2f m in one step (jump %.2f m)", max_step, jump);
+    CHECK(hypotf(d0.x - sim.ball.x, d0.y - sim.ball.y) < 1e-3f, "the drawn ball didn't settle onto the real one");
     // and the rally carries on: P2 (auto) returns it
     int late_hits = run(60 * 3, NULL, EV_HIT);
     CHECK(late_hits >= 1, "the rally stopped after a late hit");
 
-    // A swing while the ball is still far away does nothing
+    // A swing while the ball is still far away does nothing: it's early
     sim_init(&sim, only_p1, half);
     run(60 * 3, in_rally, EV_HIT);
-    sim_on_swing(&sim, 1, 1200, 0, 0);
-    CHECK(sim.last_hitter == 0, "a swing far from the ball was a hit");
+    CHECK(sim_on_swing(&sim, 1, 1200, 0, 0) == SWING_EARLY && sim.last_hitter == 0,
+          "a swing far from the ball wasn't SWING_EARLY");
 
     // The serve alternates every point
     sim_init(&sim, only_p1, half);

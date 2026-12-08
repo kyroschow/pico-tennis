@@ -139,7 +139,7 @@ The SDK allows one `PICO_BOARD` per build directory.
    the frame time on GPIO 3. The frame time must stay under 16.7 ms, and
    `overruns` in the log must stay at 0.
 2. **Tune with real swings:** `ACCEL_*_G` on the remotes; `AIM_DEADBAND_DPS`,
-   `HIT_ZONE_M` and the movement constants in `firmware/game/game_const.h`.
+   `HIT_WINDOW_MS` (the console logs each swing's timing) and the movement constants in `firmware/game/game_const.h`.
 3. **Racket tracking** ([Racket tracking](#racket-tracking-the-on-screen-racket-follows-the-remote-planned-rp2350-console)).
 4. **Tennis scoring and alternating servers** (still a TODO in `sim.c`'s `point_to()`).
 
@@ -508,6 +508,24 @@ had closed. Now:
 - "Let it go by" waits `SWING_LATE_MS` (300 ms) after the ball leaves the
   window, so a late swing can still arrive.
 
+**Swings sent at the peak, a time window, and a smoothed ball** (2026-12-05).
+On hardware, late hits made the ball jump several metres: the fast-forward
+above moves it in one frame, and the later the swing arrives, the further.
+- The remote sends a swing as soon as its peak is over (|a| below
+  `PEAK_OVER_FRAC`, 75%, of the highest so far), not when it ends: a few tens
+  of ms after the peak instead of up to 200. `SWING_LATE_MS` is now 200 ms.
+- The hit window is a time around the receiver's planned contact,
+  `HIT_WINDOW_MS` (±150 ms) and `VOLLEY_HIT_WINDOW_MS` (±200 ms), instead of
+  a distance. ±1.5 m was ±137 ms on average but only ±67 ms for the fastest
+  balls (measured over 600 s of auto rallies), so fast balls were much harder.
+- `sim_on_swing` returns, and `EV_SWING` carries, the result (`SWING_HIT`,
+  `SWING_EARLY`, `SWING_LATE`, ...) and the peak's time from the planned
+  contact. The console logs it and shows it on the HUD (bottom left), for
+  tuning the window.
+- The drawn ball (`sim_ball_drawn`) glides from where it was drawn onto the
+  new path over `BALL_BLEND_MS` (150 ms, smoothstep), after a late hit and
+  for the serve toss. The physics ball still jumps, so the game is unchanged.
+
 The serve now alternates every point (there's no game scoring yet), so P2
 gets to serve.
 
@@ -747,7 +765,7 @@ flip.
 | `VOLLEY_NET_DIST_M` | 1.2 m | Closest a volleyer gets to the net |
 | `MIN_VOLLEY_H` / `MAX_VOLLEY_H` | 0.4 / 2.0 m | Hittable heights before the bounce (higher would be an overhead) |
 | `NET_PLAYER_M` | 6.4 m (`SERVICE_D`) | Closer to the net than this, a player volleys when they can |
-| `VOLLEY_HIT_ZONE_M` | 2.5 m | Hit window for a volley (the ball is faster before the bounce) |
+| `VOLLEY_HIT_WINDOW_MS` | ±200 ms | Hit window for a volley, around the planned contact (was `VOLLEY_HIT_ZONE_M`, 2.5 m) |
 | `VOLLEY_PACE` | 0.7 | A volley's pace (not depth), as a fraction of the swing's |
 | `MIN_SIDE_OFFSET_M` | 0.4 m | A high or low ball is still met at least this far to the side |
 | `VOLLEY_READY_M` | 3 m | Recovery position after a volley, from the net |

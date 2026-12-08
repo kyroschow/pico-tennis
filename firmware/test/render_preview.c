@@ -59,7 +59,7 @@ int main(int argc, char **argv)
     render_init();
     static sim_t sim;
     sim_init(&sim, is_controlled, mulberry32);
-    hud_status_t hud = { { false, false }, { 0, 0 }, { "connected", "searching" } };
+    hud_status_t hud = { .link = { "connected", "searching" } };
     // Frames to keep: waiting to serve, the serve in flight, rally shots
     // from both ends, and a point won
     const int keep[] = { 40, 100, 124, 200, 218, 265, 330, 400, 700, 0 };
@@ -89,6 +89,9 @@ int main(int argc, char **argv)
     controlled = true;
     hud.connected[0] = true;
     hud.last_swing_dps[0] = 1236;
+    hud.swung[0] = true;
+    hud.last_result[0] = SWING_LATE;
+    hud.last_timing_ms[0] = 180;
     sim_init(&sim, is_controlled, mulberry32);
     for (int i = 0; i < 90; i++) { sim_step(&sim); sim.n_events = 0; render_frame(&sim, &hud, NULL, 1.0f / 60); }
     write_ppm(dir, 9999);

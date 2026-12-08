@@ -73,18 +73,26 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 #define MIN_VOLLEY_H      0.4f
 #define MAX_VOLLEY_H      2.0f
 #define NET_PLAYER_M      SERVICE_D  // inside the service line, a player volleys when they can
-#define VOLLEY_HIT_ZONE_M 2.5f    // hit window for a volley
+#define VOLLEY_HIT_WINDOW_MS 200.0  // hit window for a volley: +/- this around the planned contact
 #define VOLLEY_PACE       0.7f    // a volley's pace (not depth), as a fraction of the swing's
 #define VOLLEY_READY_M    3.0f    // where a volleyer recovers to, from the net
 
-// Hit window: a swing counts while the ball is within this distance of the
-// player's contact point
+// Hit window: a swing counts if it peaks within this long of the player's
+// planned contact. A time, not a distance, so a fast ball is as easy to time
+// as a slow one (the old +/-1.5 m was +/-137 ms on average, +/-67 ms for the
+// fastest balls).
+#define HIT_WINDOW_MS     150.0
+// A ball with no contact planned (a missed volley with nothing to chase) is
+// let go once it's this far past the player
 #define HIT_ZONE_M        1.5f
-// A remote sends its swing when the swing ends, up to ~250 ms after the peak
-// (the moment that counts), so the game judges a swing against where the ball
-// was at the peak. It keeps this much ball history for that, and waits this
-// long after the ball leaves the hit window before giving the point away.
-#define SWING_LATE_MS     300.0
+// A remote sends its swing as soon as the peak is over (a few tens of ms after
+// it), and the game judges the swing against the ball as it was at the peak.
+// It keeps this much ball history for that, and waits this long after the hit
+// window closes before giving the point away.
+#define SWING_LATE_MS     200.0
+// A late hit moves the ball onto its new path at once; the drawn ball catches
+// up over this long instead of jumping (and the serve toss rises over it)
+#define BALL_BLEND_MS     150.0
 // Shot direction (Patrick's hardware tests): gyro X at the swing's peak
 // acceleration beyond +/-AIM_DEADBAND_DPS sends the ball HIT_ANGLE_DEG to the
 // player's left (+) or right (-); inside it, straight

@@ -359,7 +359,7 @@ static void draw_ball_shadow(const vec3_t *b)
 // ==================================================
 static void draw_hud(const sim_t *s, const hud_status_t *h)
 {
-    static char text[48];
+    static char text[64];
     // Score box, top left, clear of the far baseline
     fillRect(6, 6, 132, 42, BLACK);
     drawRect(6, 6, 132, 42, WHITE);
@@ -369,8 +369,20 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
                  h->connected[p] ? "remote" : "auto");
         drawTextVGA437(12, 10 + 18 * p, text, p == 0 ? PINK : YELLOW, BLACK);
     }
-    // Last swing strengths, bottom left
-    snprintf(text, sizeof(text), "swing P1 %4d  P2 %4d dps", h->last_swing_dps[0], h->last_swing_dps[1]);
+    // Each player's last swing, bottom left: strength, and whether it hit or
+    // how early or late it was
+    char swing[2][24];
+    for (int p = 0; p < 2; p++) {
+        static const char *word[] = { "no ball", "serve", "HIT", "early", "late" };
+        swing_result_t r = h->last_result[p];
+        if (!h->swung[p])
+            snprintf(swing[p], sizeof(swing[p]), "-");
+        else if (r == SWING_HIT || r == SWING_EARLY || r == SWING_LATE)
+            snprintf(swing[p], sizeof(swing[p]), "%d %s %+d ms", h->last_swing_dps[p], word[r], h->last_timing_ms[p]);
+        else
+            snprintf(swing[p], sizeof(swing[p]), "%d %s", h->last_swing_dps[p], word[r]);
+    }
+    snprintf(text, sizeof(text), "P1 %s  P2 %s", swing[0], swing[1]);
     drawTextGLCD(8, SCREEN_H - 12, text, WHITE, SURROUND_COLOR);
 
     // Prompt for a remote-controlled server, and who won the point: top, right
@@ -416,15 +428,17 @@ void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t
     clearLowFrame(0, SURROUND_COLOR);
     draw_court();
     for (int p = 0; p < 2; p++) draw_ground_disc(s->players[p].x, s->players[p].y, BODY_R * 0.9f, SHADOW_COLOR);
-    draw_ball_shadow(&s->ball);
+    // The ball as drawn: after a late hit it glides onto its new path
+    vec3_t ball = sim_ball_drawn(s);
+    draw_ball_shadow(&ball);
 
     // Players and the ball, back to front; the net between the two halves
     drawable_t items[3] = {
         { depth_of(body_center(s->players[0].x, s->players[0].y)), 0, 0 },
         { depth_of(body_center(s->players[1].x, s->players[1].y)), 0, 1 },
-        { depth_of(s->ball), 1, 0 },
+        { depth_of(ball), 1, 0 },
     };
-    bool far_side[3] = { s->players[0].y > NET_Y, s->players[1].y > NET_Y, s->ball.y > NET_Y };
+    bool far_side[3] = { s->players[0].y > NET_Y, s->players[1].y > NET_Y, ball.y > NET_Y };
     int order[3] = { 0, 1, 2 };
     for (int i = 0; i < 3; i++) for (int j = i + 1; j < 3; j++) {
         // Far side first, then by depth, farthest first
@@ -437,7 +451,7 @@ void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t
         int it = order[i];
         if (!far_side[it] && !net_drawn) { draw_net(); net_drawn = true; }
         if (items[it].kind == 0) draw_player(s, items[it].p, &rackets[items[it].p]);
-        else draw_ball(&s->ball);
+        else draw_ball(&ball);
     }
     if (!net_drawn) draw_net();
 

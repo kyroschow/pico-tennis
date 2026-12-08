@@ -28,7 +28,7 @@ static void emit(sim_t *s, game_event_t e)
 
 static void emit_simple(sim_t *s, game_event_type_t type, int player)
 {
-    game_event_t e = { type, player, false, 0, 0 };
+    game_event_t e = { type, player, false, 0, 0, SWING_NO_BALL, 0 };
     emit(s, e);
 }
 
@@ -154,13 +154,34 @@ static void hit_toward_opponent(sim_t *s, int p, float speed, float aim_x, float
     hit_ball(s, p, T, land.x, land.y, false);
 }
 
+// From now, draw the ball moving smoothly from where it's drawn to where it is
+static void blend_from(sim_t *s, vec3_t drawn)
+{
+    s->ball_lag.x = drawn.x - s->ball.x;
+    s->ball_lag.y = drawn.y - s->ball.y;
+    s->ball_lag.z = drawn.z - s->ball.z;
+    s->blend_from_ms = s->time_ms;
+}
+
+vec3_t sim_ball_drawn(const sim_t *s)
+{
+    double u = (s->time_ms - s->blend_from_ms) / BALL_BLEND_MS;
+    if (!(u >= 0 && u < 1)) return s->ball;
+    // Smoothstep: eases out of the old path and onto the new one
+    float k = (float)(1 - u * u * (3 - 2 * u));
+    vec3_t b = { s->ball.x + k * s->ball_lag.x, s->ball.y + k * s->ball_lag.y, s->ball.z + k * s->ball_lag.z };
+    return b;
+}
+
 static void serve(sim_t *s, int p)
 {
+    vec3_t drawn = sim_ball_drawn(s);
     s->ball.x = s->players[p].x;
     s->ball.y = s->players[p].y;
     s->ball.z = 2.5f;   // top of the toss
     float ty = NET_Y + facing(p) * 0.8f * SERVICE_D;   // deep in the box past the net
     hit_ball(s, p, net_clearing_flight_time(s->ball, ty, SERVE_FLIGHT_S), s->serve_x, ty, true);
+    blend_from(s, drawn);   // the toss: up from beside the server
     emit_simple(s, EV_SERVE, p);
     set_state(s, GS_RALLY);
 }
@@ -201,42 +222,56 @@ static void record_snapshot(sim_t *s)
     for (int p = 0; p < 2; p++) {
         h->has_plan[p] = s->has_plan[p];
         h->volley[p] = s->has_plan[p] && s->plans[p].volley;
-        h->past[p] = sim_ball_past_line(s, p);
+        h->timing_ms[p] = s->has_plan[p] ? (float)(s->time_ms - s->contact_at_ms[p]) : 0;
     }
 }
 
-// The receiver let the ball go by: it's past their hit window, and has been
-// for SWING_LATE_MS, so no swing still on its way can have been in time
-static bool ball_gone(sim_t *s, float past)
+// The receiver let the ball go by: their hit window has closed, and has been
+// closed for SWING_LATE_MS, so no swing still on its way can have been in time
+static bool ball_gone(sim_t *s, bool window_closed)
 {
-    if (past <= HIT_ZONE_M) return false;
+    if (!window_closed) return false;
     if (s->gone_at_ms > s->time_ms) s->gone_at_ms = s->time_ms;
     return s->time_ms - s->gone_at_ms >= SWING_LATE_MS;
 }
 
-void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms)
+swing_result_t sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms)
 {
-    game_event_t e = { EV_SWING, p, false, peak_dps, aim_dps };
-    emit(s, e);
+    game_event_t e = { EV_SWING, p, false, peak_dps, aim_dps, SWING_NO_BALL, 0 };
     if (s->state == GS_SERVE_WAIT && p == s->server) {
+        e.result = SWING_SERVE;
+        emit(s, e);
         serve(s, p);
-        return;
+        return e.result;
     }
-    if (s->state != GS_RALLY || s->history_n == 0) return;
     // Judge the swing against the game as it was at the swing's peak: the
-    // same rally (no hit since), p the receiver, and the ball in their window
-    const sim_snapshot_t *h = snapshot_at(s, age_ms);
-    int receiver = 1 - h->last_hitter;
-    if (h->state != GS_RALLY || h->last_hitter != s->last_hitter || p != receiver || !h->has_plan[p]) return;
-    // A volley is hit before the bounce, a groundstroke after it
-    bool volley = h->volley[p];
-    if (h->bounces != (volley ? 0 : 1)) return;
-    float zone = volley ? VOLLEY_HIT_ZONE_M : HIT_ZONE_M;
-    if (h->past[p] < -zone || h->past[p] > zone) return;   // missed the window
+    // same rally (no hit since), p the receiver, and the peak within their
+    // window around the planned contact
+    const sim_snapshot_t *h = NULL;
+    if (s->state == GS_RALLY && s->history_n > 0) {
+        h = snapshot_at(s, age_ms);
+        if (h->state != GS_RALLY || h->last_hitter != s->last_hitter || p != 1 - h->last_hitter || !h->has_plan[p])
+            h = NULL;
+    }
+    bool volley = h && h->volley[p];
+    if (h) {
+        e.timing_ms = h->timing_ms[p];
+        float window = volley ? VOLLEY_HIT_WINDOW_MS : HIT_WINDOW_MS;
+        // A volley is hit before the bounce, a groundstroke after it
+        if (volley && h->bounces != 0) e.result = SWING_LATE;
+        else if (!volley && h->bounces != 1) e.result = SWING_EARLY;
+        else if (e.timing_ms < -window) e.result = SWING_EARLY;
+        else if (e.timing_ms > window) e.result = SWING_LATE;
+        else e.result = SWING_HIT;
+    }
+    emit(s, e);
+    if (e.result != SWING_HIT) return e.result;
 
     // Hit the ball from where it was at the peak, as of then, so the receiver's
     // plan and the hitter's recovery are timed from the real contact; then
-    // fly the new shot forward to now. (The ball jumps a little on screen.)
+    // fly the new shot forward to now. The drawn ball glides onto the new
+    // path rather than jumping there.
+    vec3_t drawn = sim_ball_drawn(s);
     double now = s->time_ms;
     s->ball = h->ball;
     s->time_ms = h->time_ms;
@@ -246,6 +281,8 @@ void sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms)
     hit_toward_opponent(s, p, speed, swing_aim_x(p, at, speed, aim_dps), volley ? VOLLEY_PACE : 1);
     for (long n = lround((now - h->time_ms) / DT_MS); n > 0; n--) step_ball(&s->ball, &s->vel);
     s->time_ms = now;
+    blend_from(s, drawn);
+    return e.result;
 }
 
 void sim_on_button(sim_t *s, int p)
@@ -281,7 +318,7 @@ static void receiver_step(sim_t *s)
                 s->hold_until_ms[r] = s->time_ms;
             }
         }
-        if (past > VOLLEY_HIT_ZONE_M) {
+        if (s->time_ms - s->contact_at_ms[r] > VOLLEY_HIT_WINDOW_MS) {
             // Volley window closed: play the chase if it's reachable, else let it go
             bool ok = s->has_chase && s->chase.reachable;
             s->has_plan[r] = ok;
@@ -301,10 +338,10 @@ static void receiver_step(sim_t *s)
             // PLACEHOLDER: no live input for this player, so return the ball automatically
             float speed = s->random();
             hit_toward_opponent(s, r, speed, -2.5f + 5 * s->random(), 1);
-        } else if (ball_gone(s, past)) {
+        } else if (ball_gone(s, s->time_ms - s->contact_at_ms[r] > HIT_WINDOW_MS)) {
             point_to(s, s->last_hitter);   // the receiver let it go by
         }
-    } else if (!s->has_plan[r] && ball_gone(s, past)) {
+    } else if (!s->has_plan[r] && ball_gone(s, past > HIT_ZONE_M)) {
         // No plan (a missed volley with nothing to chase): the ball passed them
         point_to(s, s->last_hitter);
     }
@@ -366,7 +403,7 @@ static void step(sim_t *s)
         if (s->state == GS_RALLY) point_to(s, 1 - s->last_hitter);
     }
     if (r.bounced) {
-        game_event_t e = { EV_BOUNCE, 0, fabsf(r.bounce_vz) > 0.5f, 0, 0 };
+        game_event_t e = { EV_BOUNCE, 0, fabsf(r.bounce_vz) > 0.5f, 0, 0, SWING_NO_BALL, 0 };
         emit(s, e);
         if (s->state == GS_RALLY) {
             int receiver = 1 - s->last_hitter;

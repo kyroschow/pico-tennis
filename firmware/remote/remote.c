@@ -131,6 +131,11 @@ The complementary filter follows the form used in Lab 3.
 // ACCEL_END_G, or after SWING_MAX_MS. Tune with the IMU dashboard's |a| trace.
 #define ACCEL_START_G     2.0f
 #define ACCEL_END_G       1.3f
+// The swing goes to the console as soon as its peak is over: when |a| has
+// fallen below this fraction of the highest |a| so far (or the swing ends),
+// not when the swing ends. That's a few tens of ms after the peak instead of
+// up to SWING_MAX_MS, so the game sees it sooner and the ball barely jumps.
+#define PEAK_OVER_FRAC    0.75f
 #define ACCEL_FAST_G      4.0f    // peak |a| that counts as a full-power swing
 #define SWING_MAX_MS      200
 // Short, so a backswing that crosses ACCEL_START_G doesn't block the forward
@@ -256,7 +261,9 @@ static uint8_t tx_seq = 0 ;
 
 // ==================================================
 // Swing detector state, only touched by the ISR
-enum { SWING_IDLE, SWING_ACTIVE, SWING_COOLDOWN } ;
+// SWING_SENT: the peak is over and the swing has gone to core 0; waiting for
+// |a| to settle before the cooldown
+enum { SWING_IDLE, SWING_ACTIVE, SWING_SENT, SWING_COOLDOWN } ;
 static int swing_state = SWING_IDLE ;
 static float swing_peak_g, swing_peak_gyro_x ;
 static uint32_t swing_start_ms, swing_peak_ms, swing_cooldown_until ;
@@ -280,7 +287,8 @@ static void detect_swing(float accel_mag, float gyro_x, uint32_t now_ms)
             swing_peak_gyro_x = gyro_x ;
             swing_peak_ms = now_ms ;
         }
-        if (accel_mag < ACCEL_END_G || (now_ms - swing_start_ms) > SWING_MAX_MS) {
+        bool ended = accel_mag < ACCEL_END_G || (now_ms - swing_start_ms) > SWING_MAX_MS ;
+        if (ended || accel_mag < swing_peak_g * PEAK_OVER_FRAC) {
             // Peak |a| becomes the swing's strength, on the deg/s scale the game expects
             float s = (swing_peak_g - ACCEL_START_G) / (ACCEL_FAST_G - ACCEL_START_G) ;
             if (s < 0) s = 0 ;
@@ -310,6 +318,17 @@ static void detect_swing(float accel_mag, float gyro_x, uint32_t now_ms)
                 mark.v[3] = (fix15)swing_peak_gyro_x ;
                 if (!queue_try_add(&dash_queue, &mark)) dash_dropped++ ;
             }
+            if (ended) {
+                swing_state = SWING_COOLDOWN ;
+                swing_cooldown_until = now_ms + SWING_COOLDOWN_MS ;
+            } else {
+                swing_state = SWING_SENT ;
+            }
+        }
+        break ;
+    case SWING_SENT:
+        // Already reported: the rest of the swing (follow-through) is ignored
+        if (accel_mag < ACCEL_END_G || (now_ms - swing_start_ms) > SWING_MAX_MS) {
             swing_state = SWING_COOLDOWN ;
             swing_cooldown_until = now_ms + SWING_COOLDOWN_MS ;
         }
@@ -364,7 +383,7 @@ void on_pwm_wrap() {
         pose_count = 0 ;
         float max_gyro ;
         uint16_t flags = imu_filter_take_flags(&imu_f, &max_gyro) ;
-        if (swing_state == SWING_ACTIVE) flags |= POSE_SWING_ACTIVE ;
+        if (swing_state == SWING_ACTIVE || swing_state == SWING_SENT) flags |= POSE_SWING_ACTIVE ;
         pose_seq++ ;   // odd: writing
         __dmb() ;
         pose_snap.q = imu_f.q ;
