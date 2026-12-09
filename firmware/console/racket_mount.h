@@ -26,7 +26,7 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 
 // { w, x, y, z } per player (index 0 = player 1)
 //
-// Both remotes (2026-12-09): the board's +x runs along the handle toward the
+// Both remotes: the board's +x runs along the handle toward the
 // head, +z out of the face (that face is the front), and +y across the face:
 // with the racket upright and its front face to the screen, +y is the
 // player's right. So racket y = board +x, racket z = board +z, racket x

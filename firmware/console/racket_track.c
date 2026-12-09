@@ -21,11 +21,6 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 // Heading is ill-defined with the racket near vertical (|dir.z| above this, 35
 // degrees from vertical)
 #define VERTICAL_DZ     0.82f
-// (There was a heading leak: while the remote was still, the heading drifted
-// back to "pointing at the screen". A racket resting at the player's side got
-// "corrected" by up to 90 degrees, and the next swing's face was that far
-// off: the laptop emulator showed a 53 degree mean face error with it, 3.7
-// without (2026-12-09). The 5 s alignment sets the heading instead.)
 // Blend between the auto stroke and the remote
 #define BLEND_S         0.2f
 // The long axis is kept in this elevation range, as the auto stroke is

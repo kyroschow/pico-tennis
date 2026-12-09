@@ -17,19 +17,15 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # emu_common, also under python3 -I
+from emu_common import THEME_CSS, load, judged_swings, is_hit, page_link  # noqa: E402
+
 TARGETS = list(range(-18, 19, 2))
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>pico-tennis: every return angle</title>
 <style>
-.viz-root { color-scheme: light; --surface-0:#f6f6f6; --surface-1:#ffffff; --grid:#e6e6e6; --rule:#c9c9c9;
-  --text-primary:#191919; --text-secondary:#666666; --series-1:#257de0; --series-2:#f47230; --band:rgba(236,70,71,0.08); }
-@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .viz-root { color-scheme: dark;
-  --surface-0:#111111; --surface-1:#191919; --grid:#2a2a2a; --rule:#444444; --text-primary:#efefef; --text-secondary:#9c9c9c;
-  --series-1:#338ced; --series-2:#e76624; --band:rgba(235,98,99,0.12); } }
-:root[data-theme="dark"] .viz-root { color-scheme: dark; --surface-0:#111111; --surface-1:#191919; --grid:#2a2a2a;
-  --rule:#444444; --text-primary:#efefef; --text-secondary:#9c9c9c; --series-1:#338ced; --series-2:#e76624; --band:rgba(235,98,99,0.12); }
-body { margin: 0; }
+__THEME__
 .viz-root { background: var(--surface-0); color: var(--text-primary); font: 13px/1.45 -apple-system, system-ui, sans-serif; padding: 14px 18px; min-height: 100vh; box-sizing: border-box; }
 h1 { font-size: 17px; margin: 0 0 4px; } p { margin: 2px 0 10px; color: var(--text-secondary); max-width: 1000px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 12px; }
@@ -114,23 +110,17 @@ D.targets.forEach((t, i) => {
 """
 
 
-def rows(t, k):
-    w, v = t[k]["w"], t[k]["v"]
-    return [v[i:i + w] for i in range(0, len(v), w)]
-
-
 def hits(d, side):
-    t = json.load(open(os.path.join(d, "trace.json")))
+    t = load(d)
     tl = t["params"]["timing"]
     out = []
-    for j in rows(t, "judges"):
-        s = [x for x in rows(t, "swings") if abs(x[5] - j[2]) < 1]
-        if not s or int(j[3]) != 2 or ("F" if s[0][4] > 0 else "B") != side:
+    for j, s in judged_swings(t):
+        if not is_hit(j) or ("F" if s.side > 0 else "B") != side:
             continue
-        off = s[0][1] - s[0][5]
+        off = s.peak_t - s.contact
         k = min(range(len(tl)), key=lambda i: abs(tl[i] - off))
-        out.append({"target": TARGETS[k], "timing": round(off, 1), "angle": round(j[10], 1), "land": round(j[14], 2),
-                    "face": round(j[8], 1)})
+        out.append({"target": TARGETS[k], "timing": round(off, 1), "angle": round(j.right, 1),
+                    "land": round(j.land_x, 2), "face": round(j.face, 1)})
     return out, tl
 
 
@@ -141,10 +131,8 @@ def main():
     fh, ft = hits(fdir, "F")
     bh, bt = hits(bdir, "B")
     data = {"targets": TARGETS, "timing": {"F": ft, "B": bt}, "hits": {"F": fh, "B": bh}}
-    base = os.path.dirname(os.path.abspath(out))
-    page = PAGE.replace("__DATA__", json.dumps(data))
-    page = page.replace("__FH__", os.path.relpath(os.path.join(fdir, "index.html"), base))
-    page = page.replace("__BH__", os.path.relpath(os.path.join(bdir, "index.html"), base))
+    page = PAGE.replace("__THEME__", THEME_CSS).replace("__DATA__", json.dumps(data))
+    page = page.replace("__FH__", page_link(fdir, out)).replace("__BH__", page_link(bdir, out))
     with open(out, "w") as f:
         f.write(page)
     print(f"emu_angles: {out}")

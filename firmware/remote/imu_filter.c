@@ -33,9 +33,8 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 // Bias: a still second (each gyro axis within a 4 deg/s band, |a| within
 // BIAS_ACCEL_G of 1) gives the bias as the mean gyro. The first one sets it;
 // later ones refine it. The gyro band is what says "still"; the |a| check
-// only rules out a swing or a drop. It was 0.05 g, which an uncalibrated
-// accelerometer can miss for good (P1's read 1.175 g lying still, 2026-12-09),
-// so the bias was never measured and the console never used the remote's poses.
+// only rules out a swing or a drop, so it's loose: an uncalibrated
+// accelerometer can read ~1.2 g lying still.
 #define BIAS_WIN_N     1000
 #define BIAS_BAND_DPS  4.0f
 #define BIAS_ACCEL_G   0.25f

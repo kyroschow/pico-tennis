@@ -77,7 +77,7 @@ serve button's short press (serve, on release) and 5 s hold (align), with the
 IMU power cycle moved into the hold, and the accelerometer calibration
 (accel_cal.h) applied to each sample (inside banners).
 
-The complementary filter follows the form used in Lab 3.
+The dashboard's low-pass follows the form used in Lab 3.
 */
 
 // Include standard libraries
@@ -160,9 +160,9 @@ The complementary filter follows the form used in Lab 3.
 fix15 acceleration[3], gyro[3];
 
 // ################## BEGIN AI-GENERATED CODE ##################
-// Pitch and roll from the orientation filter, degrees, for heartbeats and
-// swing packets. Worked out by core 0 from each pose (a 32-bit float
-// store/load can't tear).
+// Pitch and roll from the orientation filter, degrees, for the serial status
+// line. Worked out by core 0 from each pose (a 32-bit float store/load can't
+// tear).
 volatile float pitch_deg = 0, roll_deg = 0 ;
 
 // The orientation filter's state: core 1's ISR only
@@ -262,7 +262,7 @@ static void report_swing(const swing_report_t *r, uint32_t now_ms)
         .remote_ms = r->peak_ms,
         .peak_dps = (int16_t)r->dps,
         .duration_ms = r->duration_ms,
-        .roll_cdeg = (int16_t)(roll_deg * 100),   // pitch_cdeg: SWING_AGE_MS, set when sent
+        // pitch_cdeg: SWING_AGE_MS, set when sent
         .aim_dps = (int16_t)r->gyro_x,
         .peak_mg = r->peak_mg,
     } ;
@@ -709,11 +709,9 @@ static PT_THREAD (protothread_send(struct pt *pt))
 
 // The serve button, polled every 10 ms and debounced (BUTTON_STABLE_POLLS
 // alike). A short press serves when let go; a 5 s hold aligns (tennis_net.h).
-// Patrick's standalone build power-cycled the IMU on every press, to recover
-// one that had stopped answering. The orientation filter stands still while
-// the IMU is out (0.4 s), so any turn then became heading error. Now only
-// ALIGN_IMU_RESTART_MS into a hold, while the racket is held still for the
-// alignment (a press doesn't: the hold covers an IMU that never answered too).
+// ALIGN_IMU_RESTART_MS into a hold, the IMU is power-cycled to recover one
+// that stopped answering: the racket is held still then, so the 0.4 s the
+// orientation filter stands still costs no heading.
 #define BUTTON_STABLE_POLLS  2
 #define ALIGN_IMU_RESTART_MS 2000
 #define ALIGN_BUZZ_MS        100

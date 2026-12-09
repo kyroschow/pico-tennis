@@ -15,19 +15,14 @@ import math
 import os
 import sys
 
-HALF_W = 4.115
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # emu_common, also under python3 -I
+from emu_common import THEME_CSS, load, rows, judged_swings, is_hit, half_w, page_link  # noqa: E402
+
 
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>pico-tennis: return mappings compared</title>
 <style>
-.viz-root { color-scheme: light; --surface-0:#f6f6f6; --surface-1:#ffffff; --grid:#e6e6e6; --rule:#c9c9c9;
-  --text-primary:#191919; --text-secondary:#666666; --series-1:#257de0; --series-2:#f47230; --series-3:#00b894; --band:rgba(236,70,71,0.08); }
-@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .viz-root { color-scheme: dark;
-  --surface-0:#111111; --surface-1:#191919; --grid:#2a2a2a; --rule:#444444; --text-primary:#efefef; --text-secondary:#9c9c9c;
-  --series-1:#338ced; --series-2:#e76624; --series-3:#00a888; --band:rgba(235,98,99,0.12); } }
-:root[data-theme="dark"] .viz-root { color-scheme: dark; --surface-0:#111111; --surface-1:#191919; --grid:#2a2a2a; --rule:#444444;
-  --text-primary:#efefef; --text-secondary:#9c9c9c; --series-1:#338ced; --series-2:#e76624; --series-3:#00a888; --band:rgba(235,98,99,0.12); }
-body { margin: 0; }
+__THEME__
 .viz-root { background: var(--surface-0); color: var(--text-primary); font: 13px/1.45 -apple-system, system-ui, sans-serif; padding: 14px 18px; min-height: 100vh; box-sizing: border-box; }
 h1 { font-size: 17px; margin: 0 0 4px; } h2 { font-size: 14px; margin: 16px 0 6px; } p { margin: 2px 0 10px; color: var(--text-secondary); max-width: 1050px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 12px; }
@@ -113,30 +108,24 @@ tbl.innerHTML = `<thead><tr><th></th>${D.map((c, i) => `<th><span class="sw" sty
 """
 
 
-def rows(t, k):
-    w, v = t[k]["w"], t[k]["v"]
-    return [v[i:i + w] for i in range(0, len(v), w)]
-
-
-def by_side(d):
-    t = json.load(open(os.path.join(d, "trace.json")))
-    sw, out = rows(t, "swings"), {"F": {}, "B": {}}
-    for j in rows(t, "judges"):
-        s = [x for x in sw if abs(x[5] - j[2]) < 1]
-        if s:
-            out["F" if s[0][4] > 0 else "B"].setdefault(round(s[0][1] - s[0][5]), []).append(j)
+def by_side(t):
+    """Judgments by stroke ("F", "B"), then by the swing's timing (ms, rounded)"""
+    out = {"F": {}, "B": {}}
+    for j, s in judged_swings(t):
+        out["F" if s.side > 0 else "B"].setdefault(round(s.peak_t - s.contact), []).append(j)
     return out
 
 
 def map_metrics(d):
-    data, curve, m = by_side(d), {}, {}
+    t = load(d)
+    data, curve, m = by_side(t), {}, {}
     for side in "FB":
         pts, pin, cv = [], {}, []
         for off, js in sorted(data[side].items()):
-            hs = [j for j in js if int(j[3]) == 2]
-            pin[off] = sum(1 for j in hs if abs(j[14]) <= HALF_W) / len(js)
-            a = sum(j[10] for j in hs) / len(hs) if hs else None
-            l = sum(j[14] for j in hs) / len(hs) if hs else None
+            hs = [j for j in js if is_hit(j)]
+            pin[off] = sum(1 for j in hs if abs(j.land_x) <= half_w(t)) / len(js)
+            a = sum(j.right for j in hs) / len(hs) if hs else None
+            l = sum(j.land_x for j in hs) / len(hs) if hs else None
             cv.append({"t": off, "angle": a, "land": l})
             if a is not None:
                 pts.append((off, a))
@@ -170,13 +159,13 @@ def map_metrics(d):
 
 
 def play_metrics(d):
-    t = json.load(open(os.path.join(d, "trace.json")))
+    t = load(d)
     js = rows(t, "judges")
-    hits = [j for j in js if int(j[3]) == 2]
-    vis = [abs(j[22] - j[21]) for j in hits if len(j) > 22 and j[21] is not None]
-    mism = [abs(j[10] - j[8]) for j in hits if j[8] is not None]
-    dist = [j[16] for j in hits if j[16] is not None]
-    return {"swings": len(js), "hits": len(hits), "in": sum(1 for j in hits if abs(j[14]) <= HALF_W),
+    hits = [j for j in js if is_hit(j)]
+    vis = [abs(j.launch - j.drawn_face) for j in hits if j.drawn_face is not None]
+    mism = [abs(j.right - j.face) for j in hits if j.face is not None]
+    dist = [j.head_dist for j in hits if j.head_dist is not None]
+    return {"swings": len(js), "hits": len(hits), "in": sum(1 for j in hits if abs(j.land_x) <= half_w(t)),
             "vis_mean": sum(vis) / len(vis) if vis else None, "vis_max": max(vis) if vis else None,
             "mismatch": sum(mism) / len(mism), "dist_mean": sum(dist) / len(dist), "dist_max": max(dist)}
 
@@ -184,14 +173,14 @@ def play_metrics(d):
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
-    out, base, data = sys.argv[1], os.path.dirname(os.path.abspath(sys.argv[1])), []
+    out, data = sys.argv[1], []
     for spec in sys.argv[2:]:
         label, mdir, pdir = spec.split("|")
         curve, m = map_metrics(mdir)
         data.append({"label": label, "curve": curve, "m": m, "p": play_metrics(pdir),
-                     "page": os.path.relpath(os.path.join(pdir, "index.html"), base)})
+                     "page": page_link(pdir, out)})
     with open(out, "w") as f:
-        f.write(PAGE.replace("__DATA__", json.dumps(data)))
+        f.write(PAGE.replace("__THEME__", THEME_CSS).replace("__DATA__", json.dumps(data)))
     print(f"emu_compare: {out}")
 
 
