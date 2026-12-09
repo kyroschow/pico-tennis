@@ -6,8 +6,9 @@
  * A Bluetooth LE peripheral that the console connects to. Samples the IMU at
  * 1 kHz, runs a Mahony filter for orientation, detects swings from the total
  * acceleration, and notifies the console of each swing, serve-button press
- * and pose, plus a status once a second. The serve button also power-cycles
- * the IMU, which recovers one that has stopped answering.
+ * and pose, plus a status once a second. A short press of the serve button
+ * serves; a 5 s hold aligns the racket (head pointed at the screen) and
+ * power-cycles the IMU, which recovers one that has stopped answering.
  * Build tennis_remote_p1 or tennis_remote_p2; the only difference is PLAYER_ID.
  *
  * HARDWARE CONNECTIONS
@@ -70,6 +71,12 @@ a GATT server (common/tennis.gatt) whose packets go out as notifications,
 following Hunter Adams' GATT server demo. The WiFi/UDP demo's receive callback
 and send pattern are gone; the haptic packet now arrives as a GATT write.
 
+On 2026-12-08 Claude Code made the swing go out as soon as its peak is over
+(PEAK_OVER_FRAC) and raised ACCEL_FAST_G from 4 to 8 g; on 2026-12-09 the
+serve button's short press (serve, on release) and 5 s hold (align), with the
+IMU power cycle moved into the hold, and the accelerometer calibration
+(accel_cal.h) applied to each sample (inside banners).
+
 The complementary filter follows the form used in Lab 3.
 */
 
@@ -103,6 +110,8 @@ The complementary filter follows the form used in Lab 3.
 #include "mpu6050.h"
 // ################## BEGIN AI-GENERATED CODE ##################
 #include "imu_filter.h"
+#include "accel_cal.h"
+#include "swing_detect.h"
 // ################### END AI-GENERATED CODE ###################
 #include "tennis_net.h"
 #include "pt_cornell_rp2040_v1_4.h"
@@ -125,31 +134,9 @@ The complementary filter follows the form used in Lab 3.
 // IMU sample period, set by the PWM wrap below (150 MHz / 25 / 6000 = 1 kHz)
 #define IMU_DT 0.001f
 
-// Swing detector (accelerometer only), from Patrick's hardware tests. Total
-// acceleration |a| = sqrt(ax^2+ay^2+az^2) is about 1 g at rest. A swing starts
-// when |a| rises above ACCEL_START_G and ends when it falls back below
-// ACCEL_END_G, or after SWING_MAX_MS. Tune with the IMU dashboard's |a| trace.
-#define ACCEL_START_G     2.0f
-#define ACCEL_END_G       1.3f
-// The swing goes to the console as soon as its peak is over: when |a| has
-// fallen below this fraction of the highest |a| so far (or the swing ends),
-// not when the swing ends. That's a few tens of ms after the peak instead of
-// up to SWING_MAX_MS, so the game sees it sooner and the ball barely jumps.
-#define PEAK_OVER_FRAC    0.75f
-#define ACCEL_FAST_G      4.0f    // peak |a| that counts as a full-power swing
-#define SWING_MAX_MS      200
-// Short, so a backswing that crosses ACCEL_START_G doesn't block the forward
-// swing after it (the console ignores a swing while the ball is far away). A
-// follow-through that fires a second swing is harmless: the hitter's swings
-// are ignored until the ball comes back.
-#define SWING_COOLDOWN_MS 100
-// The swing's strength goes to the console as deg/s on the scale the game
-// maps to ball speed (SWING_SLOW_DPS..SWING_FAST_DPS in firmware/game/game_const.h):
-// peak |a| from ACCEL_START_G to ACCEL_FAST_G maps onto this range
-#define DET_SLOW_DPS 300.0f
-#define DET_FAST_DPS 1500.0f
-// The shot's direction is gyro X at the peak |a|, sent as it is: the game
-// decides left (+), right (-) or straight (AIM_DEADBAND_DPS)
+// Swing detector (accelerometer only), from Patrick's hardware tests:
+// swing_detect.h (its thresholds) and swing_detect.c. The shot's direction is
+// gyro X at the peak |a|, sent as it is.
 
 // After switching the IMU's supply on, wait this long before talking to it
 #define IMU_POWER_UP_MS 100
@@ -243,8 +230,10 @@ typedef struct {
 static queue_t dash_queue ;
 static uint32_t dash_dropped = 0 ;   // entries lost because the queue was full
 
-// Serve button event, set by the button thread, cleared by the send thread
+// Serve button events, set by the button thread, cleared by the send thread:
+// a press (serve) and a long hold (align)
 volatile bool button_event = false ;
+volatile bool align_event = false ;
 
 // ################## BEGIN AI-GENERATED CODE ##################
 // For the status line: packets handed to BTstack, and ones it refused
@@ -259,83 +248,33 @@ static volatile uint32_t isr_us_last = 0 ; // longest IMU ISR in the last full s
 // ################### END AI-GENERATED CODE ###################
 static uint8_t tx_seq = 0 ;
 
+// ################## BEGIN AI-GENERATED CODE ##################
 // ==================================================
-// Swing detector state, only touched by the ISR
-// SWING_SENT: the peak is over and the swing has gone to core 0; waiting for
-// |a| to settle before the cooldown
-enum { SWING_IDLE, SWING_ACTIVE, SWING_SENT, SWING_COOLDOWN } ;
-static int swing_state = SWING_IDLE ;
-static float swing_peak_g, swing_peak_gyro_x ;
-static uint32_t swing_start_ms, swing_peak_ms, swing_cooldown_until ;
+// Swing detector (swing_detect.c), only touched by the ISR
+static swing_detect_t swing_det ;
 
-// Patrick's detector: a swing is a burst of total acceleration. Its strength
-// is the peak |a|, and its direction is gyro X at that peak.
-static void detect_swing(float accel_mag, float gyro_x, uint32_t now_ms)
+// Report a swing to core 0 (and mark it on the dashboard). The timestamp is
+// the moment of peak |a|, the best guess at the contact time.
+static void report_swing(const swing_report_t *r, uint32_t now_ms)
 {
-    switch (swing_state) {
-    case SWING_IDLE:
-        if (accel_mag > ACCEL_START_G) {
-            swing_state = SWING_ACTIVE ;
-            swing_peak_g = accel_mag ;
-            swing_peak_gyro_x = gyro_x ;
-            swing_start_ms = swing_peak_ms = now_ms ;
-        }
-        break ;
-    case SWING_ACTIVE:
-        if (accel_mag > swing_peak_g) {
-            swing_peak_g = accel_mag ;
-            swing_peak_gyro_x = gyro_x ;
-            swing_peak_ms = now_ms ;
-        }
-        bool ended = accel_mag < ACCEL_END_G || (now_ms - swing_start_ms) > SWING_MAX_MS ;
-        if (ended || accel_mag < swing_peak_g * PEAK_OVER_FRAC) {
-            // Peak |a| becomes the swing's strength, on the deg/s scale the game expects
-            float s = (swing_peak_g - ACCEL_START_G) / (ACCEL_FAST_G - ACCEL_START_G) ;
-            if (s < 0) s = 0 ;
-            if (s > 1) s = 1 ;
-            float dps = DET_SLOW_DPS + s * (DET_FAST_DPS - DET_SLOW_DPS) ;
-            uint16_t duration = (uint16_t)(now_ms - swing_start_ms) ;
-            uint16_t peak_mg = (uint16_t)(swing_peak_g * 1000.0f) ;
-
-            // Hand the swing to core 0. The timestamp is the moment of peak
-            // |a|, the best guess at the contact time.
-            tennis_pkt_t pkt = {
-                .type = PKT_SWING,
-                .remote_ms = swing_peak_ms,
-                .peak_dps = (int16_t)dps,
-                .duration_ms = duration,
-                .roll_cdeg = (int16_t)(roll_deg * 100),   // pitch_cdeg: SWING_AGE_MS, set when sent
-                .aim_dps = (int16_t)swing_peak_gyro_x,
-                .peak_mg = peak_mg,
-            } ;
-            queue_try_add(&swing_queue, &pkt) ;
-            // Mark the swing on the dashboard, at the sample of peak |a|
-            if (dash_streaming) {
-                dash_entry_t mark = { .kind = DASH_SWING, .tick = imu_tick - (now_ms - swing_peak_ms) } ;
-                mark.v[0] = (fix15)dps ;
-                mark.v[1] = (fix15)duration ;
-                mark.v[2] = (fix15)peak_mg ;
-                mark.v[3] = (fix15)swing_peak_gyro_x ;
-                if (!queue_try_add(&dash_queue, &mark)) dash_dropped++ ;
-            }
-            if (ended) {
-                swing_state = SWING_COOLDOWN ;
-                swing_cooldown_until = now_ms + SWING_COOLDOWN_MS ;
-            } else {
-                swing_state = SWING_SENT ;
-            }
-        }
-        break ;
-    case SWING_SENT:
-        // Already reported: the rest of the swing (follow-through) is ignored
-        if (accel_mag < ACCEL_END_G || (now_ms - swing_start_ms) > SWING_MAX_MS) {
-            swing_state = SWING_COOLDOWN ;
-            swing_cooldown_until = now_ms + SWING_COOLDOWN_MS ;
-        }
-        break ;
-    case SWING_COOLDOWN:
-        if ((int32_t)(now_ms - swing_cooldown_until) >= 0) swing_state = SWING_IDLE ;
-        break ;
+    tennis_pkt_t pkt = {
+        .type = PKT_SWING,
+        .remote_ms = r->peak_ms,
+        .peak_dps = (int16_t)r->dps,
+        .duration_ms = r->duration_ms,
+        .roll_cdeg = (int16_t)(roll_deg * 100),   // pitch_cdeg: SWING_AGE_MS, set when sent
+        .aim_dps = (int16_t)r->gyro_x,
+        .peak_mg = r->peak_mg,
+    } ;
+    queue_try_add(&swing_queue, &pkt) ;
+    // Mark the swing on the dashboard, at the sample of peak |a|
+    if (dash_streaming) {
+        dash_entry_t mark = { .kind = DASH_SWING, .tick = imu_tick - (now_ms - r->peak_ms) } ;
+        mark.v[0] = (fix15)r->dps ;
+        mark.v[1] = (fix15)r->duration_ms ;
+        mark.v[2] = (fix15)r->peak_mg ;
+        mark.v[3] = (fix15)r->gyro_x ;
+        if (!queue_try_add(&dash_queue, &mark)) dash_dropped++ ;
     }
 }
 // ################### END AI-GENERATED CODE ###################
@@ -368,9 +307,16 @@ void on_pwm_wrap() {
     // The RP2040's Cortex-M0+ has no FPU, so these floats run in software.
     // The status line reports this ISR's longest run each second (and
     // ISR_GPIO shows it on a scope); it must stay well under the 1 ms period.
-    float ax = fix2float15(acceleration[0]) ;
-    float ay = fix2float15(acceleration[1]) ;
-    float az = fix2float15(acceleration[2]) ;
+    // Corrected for this board's accelerometer (accel_cal.h); the dashboard
+    // stream below stays raw, for measuring that correction again
+#if PLAYER_ID == 1
+    static const float acc_off[3] = ACCEL_OFFSET_P1, acc_scale[3] = ACCEL_SCALE_P1 ;
+#else
+    static const float acc_off[3] = ACCEL_OFFSET_P2, acc_scale[3] = ACCEL_SCALE_P2 ;
+#endif
+    float ax = (fix2float15(acceleration[0]) - acc_off[0]) * acc_scale[0] ;
+    float ay = (fix2float15(acceleration[1]) - acc_off[1]) * acc_scale[1] ;
+    float az = (fix2float15(acceleration[2]) - acc_off[2]) * acc_scale[2] ;
     float gx = fix2float15(gyro[0]) ;
     float gy = fix2float15(gyro[1]) ;
     float gz = fix2float15(gyro[2]) ;
@@ -383,7 +329,7 @@ void on_pwm_wrap() {
         pose_count = 0 ;
         float max_gyro ;
         uint16_t flags = imu_filter_take_flags(&imu_f, &max_gyro) ;
-        if (swing_state == SWING_ACTIVE || swing_state == SWING_SENT) flags |= POSE_SWING_ACTIVE ;
+        if (swing_detect_active(&swing_det)) flags |= POSE_SWING_ACTIVE ;
         pose_seq++ ;   // odd: writing
         __dmb() ;
         pose_snap.q = imu_f.q ;
@@ -397,7 +343,9 @@ void on_pwm_wrap() {
     float accel_mag = sqrtf(ax*ax + ay*ay + az*az) ;
     accel_mag_g = accel_mag ;
     gyro_x_dps = gx ;
-    detect_swing(accel_mag, gx, to_ms_since_boot(get_absolute_time())) ;
+    uint32_t now_ms = to_ms_since_boot(get_absolute_time()) ;
+    swing_report_t swing ;
+    if (swing_detect_update(&swing_det, accel_mag, gx, now_ms, &swing)) report_swing(&swing, now_ms) ;
 
     // Dashboard: Lab 3's first-order low-pass on all six axes, every sample
     // (so the filter's time constant doesn't depend on the stream rate), then
@@ -687,7 +635,7 @@ static PT_THREAD (protothread_send(struct pt *pt))
     static bool bias_announced = false ;
 
     while (1) {
-        PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event || pose_seq != pose_seq_sent ||
+        PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event || align_event || pose_seq != pose_seq_sent ||
                            to_ms_since_boot(get_absolute_time()) >= next_status_ms) ;
 
         // A new pose from the ISR: copy it (retrying if the ISR wrote it
@@ -734,6 +682,13 @@ static PT_THREAD (protothread_send(struct pt *pt))
             event.remote_ms = to_ms_since_boot(get_absolute_time()) ;
             LOG("serve button%s", ble_notify_on ? "" : " -- no console connected, not sent") ;
             send_event(&event) ;
+        } else if (align_event) {
+            align_event = false ;
+            memset(&event, 0, sizeof(event)) ;
+            event.type = PKT_ALIGN ;
+            event.remote_ms = to_ms_since_boot(get_absolute_time()) ;
+            LOG("serve button held: align%s", ble_notify_on ? "" : " -- no console connected, not sent") ;
+            send_event(&event) ;
         }
 
         uint32_t now = to_ms_since_boot(get_absolute_time()) ;
@@ -752,22 +707,49 @@ static PT_THREAD (protothread_send(struct pt *pt))
     PT_END(pt) ;
 }
 
-// Debounced serve button, polled every 10 ms. Each press sends PKT_BUTTON
-// (the serve) and asks core 1 to power-cycle the IMU, as in Patrick's
-// standalone build: a press recovers an IMU that has stopped answering. The
-// IMU is out for about 0.4 s, while the serve is in the air.
+// The serve button, polled every 10 ms and debounced (BUTTON_STABLE_POLLS
+// alike). A short press serves when let go; a 5 s hold aligns (tennis_net.h).
+// Patrick's standalone build power-cycled the IMU on every press, to recover
+// one that had stopped answering. The orientation filter stands still while
+// the IMU is out (0.4 s), so any turn then became heading error. Now only
+// ALIGN_IMU_RESTART_MS into a hold, while the racket is held still for the
+// alignment (a press doesn't: the hold covers an IMU that never answered too).
+#define BUTTON_STABLE_POLLS  2
+#define ALIGN_IMU_RESTART_MS 2000
+#define ALIGN_BUZZ_MS        100
 static PT_THREAD (protothread_button(struct pt *pt))
 {
     PT_BEGIN(pt) ;
-    static bool was_pressed = false ;
+    static bool pressed = false, raw_last = false ;
+    static int stable = 0 ;
+    static uint32_t down_ms ;
+    static bool restarted, aligned ;
     while (1) {
         PT_YIELD_usec(10000) ;
-        bool pressed = !gpio_get(SERVE_BUTTON_PIN) ;
-        if (pressed && !was_pressed) {
-            button_event = true ;
-            imu_power_cycle_request = true ;
+        bool raw = !gpio_get(SERVE_BUTTON_PIN) ;
+        stable = raw == raw_last ? stable + 1 : 0 ;
+        raw_last = raw ;
+        uint32_t now = to_ms_since_boot(get_absolute_time()) ;
+        if (stable >= BUTTON_STABLE_POLLS && raw != pressed) {
+            pressed = raw ;
+            if (pressed) {
+                down_ms = now ;
+                restarted = aligned = false ;
+            } else if (now - down_ms < SERVE_PRESS_MAX_MS) {
+                button_event = true ;
+            }
         }
-        was_pressed = pressed ;
+        if (pressed && !restarted && now - down_ms >= ALIGN_IMU_RESTART_MS) {
+            imu_power_cycle_request = true ;
+            restarted = true ;
+        }
+        if (pressed && !aligned && now - down_ms >= ALIGN_PRESS_MS) {
+            aligned = true ;
+            align_event = true ;
+            // "Let go": the console buzzes longer if it aligned
+            gpio_put(HAPTIC_PIN, 1) ;
+            add_alarm_in_ms(ALIGN_BUZZ_MS, haptic_off, NULL, true) ;
+        }
     }
     PT_END(pt) ;
 }
@@ -848,7 +830,7 @@ static PT_THREAD (protothread_print(struct pt *pt))
                    iv * 125 / 100, 25 * (iv & 3),
                    (unsigned long)packets_sent, (unsigned long)packets_failed, (unsigned long)tx_dropped,
                    (unsigned long)isr_us_max,
-                   imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; serve button retries)",
+                   imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; hold the serve button 2 s to retry)",
                    imu_who_am_i) ;
             isr_us_last = isr_us_max ;
             isr_us_max = 0 ;
@@ -1211,7 +1193,7 @@ static void imu_power_cycle(void)
 
     // 5. Set it up again, and sample again if it answered. The swing detector
     // starts over: a swing cut off by the power cycle is dropped.
-    swing_state = SWING_IDLE ;
+    swing_detect_init(&swing_det) ;
     accel_mag_g = 0 ;
     imu_init() ;
     if (imu_ready) imu_irq_start() ;
@@ -1231,8 +1213,8 @@ void core1_entry() {
     sleep_ms(IMU_POWER_UP_MS) ;
     imu_filter_init(&imu_f) ;
     imu_init() ;
-    // With no IMU there's nothing to sample. The serve button power-cycles
-    // the IMU and tries again.
+    // With no IMU there's nothing to sample. Holding the serve button 2 s
+    // power-cycles the IMU and tries again.
     if (imu_ready) imu_irq_start() ;
 
     // Between interrupts, serve the IMU dashboard (web/)

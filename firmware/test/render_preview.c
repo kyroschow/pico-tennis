@@ -89,9 +89,17 @@ int main(int argc, char **argv)
     controlled = true;
     hud.connected[0] = true;
     hud.last_swing_dps[0] = 1236;
+    hud.last_swing_mg[0] = 6450;
     hud.swung[0] = true;
     hud.last_result[0] = SWING_LATE;
     hud.last_timing_ms[0] = 180;
+    // P2's last swing judged from the racket stream
+    hud.swung[1] = true;
+    hud.from_racket[1] = true;
+    hud.racket_dps[1] = 1180;
+    hud.last_result[1] = SWING_HIT;
+    hud.last_timing_ms[1] = -12;
+    hud.face_deg[1] = 8;
     sim_init(&sim, is_controlled, mulberry32);
     for (int i = 0; i < 90; i++) { sim_step(&sim); sim.n_events = 0; render_frame(&sim, &hud, NULL, 1.0f / 60); }
     write_ppm(dir, 9999);

@@ -52,9 +52,10 @@ point2_t return_spot(int p, float serve_x)
 
 point2_t shot_landing(int p, float speed, float aim_x)
 {
-    float x = clampf(aim_x, -MAX_AIM_X, MAX_AIM_X);
+    float x = clampf(aim_x, -MAX_SHOT_X, MAX_SHOT_X);
     float s = clampf(speed, 0, 1);
-    float depth = DEPTH_SOFT_M + s * (DEPTH_HARD_M - DEPTH_SOFT_M) + ANGLE_SHORTEN_M * fabsf(x) / MAX_AIM_X;
+    float depth = DEPTH_SOFT_M + s * (DEPTH_HARD_M - DEPTH_SOFT_M) +
+                  ANGLE_SHORTEN_M * fminf(fabsf(x) / MAX_AIM_X, 1);
     if (depth > NET_Y - 0.5f) depth = NET_Y - 0.5f;
     int opp = 1 - p;
     point2_t r = { x, HIT_LINE_Y(opp) + facing(opp) * depth };
@@ -66,12 +67,19 @@ int aim_side(float aim_dps)
     return aim_dps > AIM_DEADBAND_DPS ? -1 : (aim_dps < -AIM_DEADBAND_DPS ? 1 : 0);
 }
 
-float swing_aim_x(int p, point2_t from, float speed, float aim_dps)
+float swing_angle_deg(float aim_dps, float timing, bool forehand)
+{
+    // Early (timing < 0) pulls a forehand to the left and a backhand to the right
+    float pull = clampf(timing, -1, 1) * TIMING_ANGLE_DEG;
+    return (float)aim_side(aim_dps) * HIT_ANGLE_DEG + (forehand ? pull : -pull);
+}
+
+float swing_aim_x(int p, point2_t from, float speed, float right_deg)
 {
     float length = fabsf(shot_landing(p, speed, 0).y - from.y);
-    float lateral = tanf(HIT_ANGLE_DEG * (float)M_PI / 180.0f) * length;
+    float a = clampf(right_deg, -80, 80) * (float)M_PI / 180.0f;
     // The player's right is +x for player 0 (facing +y), -x for player 1
-    return from.x + (float)aim_side(aim_dps) * facing(p) * lateral;
+    return from.x + facing(p) * tanf(a) * length;
 }
 
 // With the launch below, the height where the ball crosses the net plane (a

@@ -14,6 +14,7 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 #include <math.h>
 #include <stdio.h>
 #include "racket_track.h"
+#include "racket_mount.h"
 #include "tennis_net.h"
 
 static int failures = 0, checks = 0;
@@ -62,23 +63,55 @@ int main(void)
     racket_track_init(&t, quat_identity());
     CHECK(run(&t, 0, 0.5f, quat_identity(), 0, &d, &n) == 0, "blended in without a bias");
 
-    // Turned right 40 degrees, then serve: the heading snaps back to 0
+    // Turned right 40 degrees: the heading reads 40
     racket_track_init(&t, quat_identity());
     run(&t, 0, 0.3f, turned_right(40), LIVE, &d, &n);
     CHECK(fabsf(racket_track_heading_deg(&t) - 40) < 0.5f, "heading %.1f", racket_track_heading_deg(&t));
     CHECK(d.x > 0.5f, "turned right but dir.x %.2f", d.x);
-    racket_track_snap(&t);
-    run(&t, 0, 0.05f, turned_right(40), LIVE, &d, &n);
-    CHECK(fabsf(racket_track_heading_deg(&t)) < 0.5f && fabsf(d.x) < 0.01f, "after snap %.1f", racket_track_heading_deg(&t));
 
-    // Held still, a heading leaks back to the net (3 time constants, 5%)...
+    float fd;
+    // Align: the head pointed 25 degrees right of the screen, still. The
+    // heading then reads 0.
     racket_track_init(&t, quat_identity());
-    run(&t, 0, 9.0f, turned_right(30), LIVE | POSE_STILL, &d, &n);
-    CHECK(fabsf(racket_track_heading_deg(&t)) < 2, "leak left %.1f deg", racket_track_heading_deg(&t));
-    // ...but not during a swing
+    run(&t, 0, 0.3f, turned_right(25), LIVE, &d, &n);
+    CHECK(fabsf(racket_track_heading_deg(&t) - 25) < 0.5f, "heading before align %.1f", racket_track_heading_deg(&t));
+    CHECK(racket_track_align(&t) == ALIGN_MOVING, "aligned while moving");
+    run(&t, 0, 0.05f, turned_right(25), LIVE | POSE_STILL, &d, &n);
+    CHECK(racket_track_align(&t) == ALIGN_OK, "didn't align pointed at the screen and still");
+    CHECK(fabsf(racket_track_heading_deg(&t)) < 0.5f, "heading after align %.1f", racket_track_heading_deg(&t));
+    // ...and the same turn afterwards reads as the same heading change
+    run(&t, 0, 0.05f, turned_right(25 + 30), LIVE | POSE_STILL, &d, &n);
+    CHECK(fabsf(racket_track_heading_deg(&t) - 30) < 0.5f, "heading after a 30 degree turn %.1f",
+          racket_track_heading_deg(&t));
+    // Heading 160 degrees off (the remote powered up facing away): corrected
+    // in full, not to 180 off
     racket_track_init(&t, quat_identity());
-    run(&t, 0, 3.0f, turned_right(30), LIVE | POSE_STILL | POSE_SWING_ACTIVE, &d, &n);
-    CHECK(fabsf(racket_track_heading_deg(&t) - 30) < 0.5f, "leaked in a swing: %.1f", racket_track_heading_deg(&t));
+    run(&t, 0, 0.3f, turned_right(160), LIVE | POSE_STILL, &d, &n);
+    CHECK(racket_track_align(&t) == ALIGN_OK && fabsf(racket_track_heading_deg(&t)) < 0.5f,
+          "160 degrees off: heading after align %.1f", racket_track_heading_deg(&t));
+    run(&t, 0, 0.05f, turned_right(160), LIVE | POSE_STILL, &d, &n);
+    CHECK(d.y > 0.99f, "160 degrees off: after align points (%.2f %.2f %.2f)", d.x, d.y, d.z);
+    // Pointed 30 degrees up (a screen above): aligns; upright: refused, heading unchanged
+    racket_track_init(&t, quat_identity());
+    run(&t, 0, 0.3f, quat_mul(turned_right(20), quat_from_axis_angle(1, 0, 0, 30 * DEG)), LIVE | POSE_STILL, &d, &n);
+    CHECK(racket_track_align(&t) == ALIGN_OK && fabsf(racket_track_heading_deg(&t)) < 0.5f,
+          "pointed up 30: heading after align %.1f", racket_track_heading_deg(&t));
+    quat_t upright = quat_from_axis_angle(1, 0, 0, 90 * DEG);
+    racket_track_init(&t, quat_identity());
+    run(&t, 0, 0.3f, quat_mul(turned_right(40), upright), LIVE | POSE_STILL, &d, &n);
+    float before = racket_track_heading_deg(&t);
+    CHECK(racket_track_align(&t) == ALIGN_NOT_LEVEL && racket_track_heading_deg(&t) == before,
+          "aligned a racket held upright");
+    // No pose: refused
+    racket_track_init(&t, quat_identity());
+    CHECK(racket_track_align(&t) == ALIGN_NO_POSE, "aligned with no pose");
+
+    // Held still, turned away from the screen: the heading stays where it is
+    // (no leak back toward the screen)
+    racket_track_init(&t, quat_identity());
+    run(&t, 0, 9.0f, turned_right(80), LIVE | POSE_STILL, &d, &n);
+    CHECK(fabsf(racket_track_heading_deg(&t) - 80) < 0.5f, "heading moved to %.1f while still",
+          racket_track_heading_deg(&t));
 
     // Poses stop: back to the auto stroke within the blend time after the timeout
     racket_track_init(&t, quat_identity());
@@ -100,6 +133,41 @@ int main(void)
     racket_track_init(&t, quat_from_axis_angle(0, 0, 1, -90 * DEG));   // racket y -> board x
     run(&t, 0, 0.3f, turned_right(-90), LIVE, &d, &n);                 // board x turned to face the net
     CHECK(fabsf(d.y - 1) < 1e-3f, "mounted dir (%.2f %.2f %.2f)", d.x, d.y, d.z);
+
+    // The face: flat (identity, strings up) has no heading; stood up facing
+    // the net it's 0; turned 30 degrees right it's +30; the back face toward
+    // the net (a backhand) reads the same way
+    float face;
+    racket_track_init(&t, quat_identity());
+    run(&t, 0, 0.1f, quat_identity(), LIVE, &d, &n);
+    CHECK(!racket_track_face_deg(&t, &face), "a flat face had a heading (%.1f)", face);
+    quat_t up = quat_from_axis_angle(1, 0, 0, -90 * DEG);   // face normal z -> +y
+    run(&t, 0, 0.1f, up, LIVE, &d, &n);
+    CHECK(racket_track_face_deg(&t, &face) && fabsf(face) < 0.5f, "face to the net reads %.1f", face);
+    run(&t, 0, 0.1f, quat_mul(turned_right(30), up), LIVE, &d, &n);
+    CHECK(racket_track_face_deg(&t, &face) && fabsf(face - 30) < 0.5f, "face turned right reads %.1f", face);
+    run(&t, 0, 0.1f, quat_mul(turned_right(30 + 180), up), LIVE, &d, &n);
+    CHECK(racket_track_face_deg(&t, &face) && fabsf(face - 30) < 0.5f, "back face turned right reads %.1f", face);
+
+    // The remotes' mount (racket_mount.h): board +x toward the head, +z out
+    // of the front face, +y across. Held upright, front face to the screen
+    // (board x -> up, y -> right, z -> toward the net): the racket points up,
+    // the face reads 0, and it doesn't align (not pointed at the screen).
+    quat_t mount_p1 = RACKET_MOUNT_P1;
+    quat_t held_up = { -0.5f, 0.5f, 0.5f, 0.5f };
+    racket_track_init(&t, mount_p1);
+    run(&t, 0, 0.3f, held_up, LIVE | POSE_STILL, &d, &n);
+    CHECK(fabsf(d.z - sinf(70 * DEG)) < 1e-3f && racket_track_face_deg(&t, &fd) && fabsf(fd) < 0.5f &&
+          racket_track_align(&t) == ALIGN_NOT_LEVEL,
+          "mounted remote upright: dir (%.2f %.2f %.2f), face %.1f", d.x, d.y, d.z, fd);
+    // ...and tipped forward to point at the screen: the front face turns down
+    quat_t tipped = quat_mul(quat_from_axis_angle(1, 0, 0, -90 * DEG), held_up);
+    run(&t, 0, 0.1f, tipped, LIVE, &d, &n);
+    CHECK(fabsf(d.y - 1) < 1e-3f && fabsf(n.z + 1) < 1e-3f, "mounted remote tipped: dir (%.2f %.2f %.2f) normal z %.2f",
+          d.x, d.y, d.z, n.z);
+    run(&t, 0, 0.1f, tipped, LIVE | POSE_STILL, &d, &n);
+    CHECK(racket_track_align(&t) == ALIGN_OK && fabsf(racket_track_heading_deg(&t)) < 0.5f,
+          "mounted remote pointed at the screen: align, heading %.1f", racket_track_heading_deg(&t));
 
     printf("racket_track: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

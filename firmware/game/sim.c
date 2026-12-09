@@ -28,7 +28,7 @@ static void emit(sim_t *s, game_event_t e)
 
 static void emit_simple(sim_t *s, game_event_type_t type, int player)
 {
-    game_event_t e = { type, player, false, 0, 0, SWING_NO_BALL, 0 };
+    game_event_t e = { type, player, false, 0, 0, SWING_NO_BALL, 0, false, NAN };
     emit(s, e);
 }
 
@@ -41,6 +41,7 @@ static void set_state(sim_t *s, game_state_t st)
 // Server to the serving spot, receiver to the return position
 static void enter_serve_wait(sim_t *s)
 {
+    s->pending[0] = s->pending[1] = false;
     set_state(s, GS_SERVE_WAIT);
     int sv = s->server, r = 1 - sv;
     s->serve_x = -facing(sv) * SERVE_TARGET_X;   // into the diagonal box
@@ -106,7 +107,9 @@ int sim_take_events(sim_t *s, game_event_t *out, int max)
 // then plan both players' movement for this shot. A serve can't be volleyed.
 static void hit_ball(sim_t *s, int p, float T, float tx, float ty, bool is_serve)
 {
+    s->pending[0] = s->pending[1] = false;
     s->vel = launch_velocity(s->ball, T, tx, ty);
+    s->hit_ball[p] = s->ball;
     s->last_hitter = p;
     s->last_hit_ms[p] = s->time_ms;
     s->bounces = 0;
@@ -155,6 +158,7 @@ static void hit_toward_opponent(sim_t *s, int p, float speed, float aim_x, float
 }
 
 // From now, draw the ball moving smoothly from where it's drawn to where it is
+// (the serve toss)
 static void blend_from(sim_t *s, vec3_t drawn)
 {
     s->ball_lag.x = drawn.x - s->ball.x;
@@ -188,6 +192,7 @@ static void serve(sim_t *s, int p)
 
 static void point_to(sim_t *s, int p)
 {
+    s->pending[0] = s->pending[1] = false;
     s->points[p]++;
     s->last_winner = p;
     s->cheered = false;
@@ -235,54 +240,250 @@ static bool ball_gone(sim_t *s, bool window_closed)
     return s->time_ms - s->gone_at_ms >= SWING_LATE_MS;
 }
 
-swing_result_t sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms)
+// Judge a swing by player p that peaked (or, from the racket stream, hit)
+// age_ms ago against the game as it was then: the same rally (no hit since),
+// p the receiver, and the moment within their window around the planned
+// contact. Sets e->result and e->timing_ms; *timing is the moment's offset
+// from the window's center as a fraction of the window (-1 early edge .. +1
+// late edge). A groundstroke may be hit a little before the bounce.
+static void judge(sim_t *s, int p, float age_ms, game_event_t *e, float *timing, bool *volley)
 {
-    game_event_t e = { EV_SWING, p, false, peak_dps, aim_dps, SWING_NO_BALL, 0 };
-    if (s->state == GS_SERVE_WAIT && p == s->server) {
-        e.result = SWING_SERVE;
-        emit(s, e);
-        serve(s, p);
-        return e.result;
-    }
-    // Judge the swing against the game as it was at the swing's peak: the
-    // same rally (no hit since), p the receiver, and the peak within their
-    // window around the planned contact
     const sim_snapshot_t *h = NULL;
     if (s->state == GS_RALLY && s->history_n > 0) {
         h = snapshot_at(s, age_ms);
         if (h->state != GS_RALLY || h->last_hitter != s->last_hitter || p != 1 - h->last_hitter || !h->has_plan[p])
             h = NULL;
     }
-    bool volley = h && h->volley[p];
-    if (h) {
-        e.timing_ms = h->timing_ms[p];
-        float window = volley ? VOLLEY_HIT_WINDOW_MS : HIT_WINDOW_MS;
-        // A volley is hit before the bounce, a groundstroke after it
-        if (volley && h->bounces != 0) e.result = SWING_LATE;
-        else if (!volley && h->bounces != 1) e.result = SWING_EARLY;
-        else if (e.timing_ms < -window) e.result = SWING_EARLY;
-        else if (e.timing_ms > window) e.result = SWING_LATE;
-        else e.result = SWING_HIT;
-    }
-    emit(s, e);
-    if (e.result != SWING_HIT) return e.result;
+    *volley = h && h->volley[p];
+    *timing = 0;
+    e->result = SWING_NO_BALL;
+    if (!h) return;
+    e->timing_ms = h->timing_ms[p];
+    float window = *volley ? VOLLEY_HIT_WINDOW_MS : HIT_WINDOW_MS;
+    *timing = (float)((e->timing_ms - HIT_WINDOW_CENTER_MS) / window);
+    // A volley is hit before the bounce
+    if (*volley && h->bounces != 0) e->result = SWING_LATE;
+    else if (!*volley && h->bounces > 1) e->result = SWING_LATE;
+    else if (*timing < -1) e->result = SWING_EARLY;
+    else if (*timing > 1) e->result = SWING_LATE;
+    else e->result = SWING_HIT;
+}
 
-    // Hit the ball from where it was at the peak, as of then, so the receiver's
-    // plan and the hitter's recovery are timed from the real contact; then
-    // fly the new shot forward to now. The drawn ball glides onto the new
-    // path rather than jumping there.
-    vec3_t drawn = sim_ball_drawn(s);
-    double now = s->time_ms;
-    s->ball = h->ball;
-    s->time_ms = h->time_ms;
-    // Strength sets depth and pace; the remote's twist (gyro X) the direction
-    float speed = clampf((fabsf(peak_dps) - SWING_SLOW_DPS) / (SWING_FAST_DPS - SWING_SLOW_DPS), 0, 1);
-    point2_t at = { h->ball.x, h->ball.y };
-    hit_toward_opponent(s, p, speed, swing_aim_x(p, at, speed, aim_dps), volley ? VOLLEY_PACE : 1);
-    for (long n = lround((now - h->time_ms) / DT_MS); n > 0; n--) step_ball(&s->ball, &s->vel);
-    s->time_ms = now;
-    blend_from(s, drawn);
+// Player p returns the ball: strength (0..1) sets depth and pace, right_deg
+// the direction. It leaves from where the ball is drawn now, so it turns
+// around where the player sees it. (Playing it from where the ball was at the
+// swing's moment and fast-forwarding made it jump by the ball's speed both
+// ways times the swing's delay, about 2 m for 60 ms.)
+static void return_shot(sim_t *s, int p, float strength, float right_deg, bool volley)
+{
+    s->ball = sim_ball_drawn(s);
+    s->ball_lag.x = s->ball_lag.y = s->ball_lag.z = 0;
+    point2_t at = { s->ball.x, s->ball.y };
+    float aim_x = swing_aim_x(p, at, strength, right_deg);
+    // For the debugging record (judge): where it leaves from and goes
+    sim_judge_t *j = &s->judge[p];
+    j->shot_ms = s->time_ms;
+    j->ball = s->ball;
+    j->past_m = s->has_plan[p] ? facing(p) * (s->plans[p].y - s->ball.y) : NAN;
+    j->strength = strength;
+    j->right_deg = right_deg;
+    point2_t land = shot_landing(p, strength, aim_x);
+    j->land_x = land.x;
+    j->land_y = land.y;
+    hit_toward_opponent(s, p, strength, aim_x, volley ? VOLLEY_PACE : 1);
+}
+
+// Start player p's judging record (sim_judge_t)
+static void judge_begin(sim_t *s, int p, bool from_racket, bool predicted, double moment_ms, float speed_dps,
+                        float face_deg)
+{
+    sim_judge_t *j = &s->judge[p];
+    memset(j, 0, sizeof(*j));
+    j->valid = true;
+    j->at_ms = s->time_ms;
+    j->from_racket = from_racket;
+    j->predicted = predicted;
+    j->moment_ms = moment_ms;
+    j->contact_ms = s->has_plan[p] ? s->contact_at_ms[p] : NAN;
+    j->speed_dps = speed_dps;
+    j->face_deg = face_deg;
+    j->past_m = j->land_x = j->land_y = j->right_deg = NAN;
+    j->shot_ms = NAN;
+}
+
+// Whether a swing judged a hit can still reach the ball: not once it's more
+// than REACH_PAST_M past the planned contact (then it's late)
+static bool in_reach(const sim_t *s, int p)
+{
+    return !s->has_plan[p] || sim_ball_past_line(s, p) <= REACH_PAST_M;
+}
+
+// Play player p's return where the racket meets the ball: now, if the ball has
+// reached the planned contact; else when it does (receiver_step)
+static void take_shot(sim_t *s, int p, float strength, float right_deg, bool volley)
+{
+    if (s->has_plan[p] && sim_ball_past_line(s, p) < 0) {
+        s->pending[p] = true;
+        s->pending_strength[p] = strength;
+        s->pending_right_deg[p] = right_deg;
+        s->pending_volley[p] = volley;
+        s->pending_contact_ms[p] = s->contact_at_ms[p];
+        return;
+    }
+    return_shot(s, p, strength, right_deg, volley);
+}
+
+swing_result_t sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, float age_ms)
+{
+    game_event_t e = { EV_SWING, p, false, peak_dps, aim_dps, SWING_NO_BALL, 0, false, NAN };
+    // Only the button serves (sim_on_button). The racket stream judges this
+    // player's shots while it's live.
+    if (sim_racket_live(s, p)) return SWING_NO_BALL;
+    // Already swung at this ball (a hit waiting for it): ignore the follow-through
+    if (s->pending[p]) return SWING_NO_BALL;
+    float timing;
+    bool volley;
+    judge(s, p, age_ms, &e, &timing, &volley);
+    if (e.result == SWING_HIT && !in_reach(s, p)) e.result = SWING_LATE;   // the ball's gone past the racket
+    emit(s, e);
+    if (e.result != SWING_NO_BALL) {
+        judge_begin(s, p, false, false, s->time_ms - age_ms, peak_dps, NAN);
+        s->judge[p].result = e.result;
+        s->judge[p].timing_ms = e.timing_ms;
+    }
+    if (e.result != SWING_HIT) return e.result;
+    // Strength sets depth and pace; the twist (gyro X) and the timing the direction
+    float strength = clampf((fabsf(peak_dps) - SWING_SLOW_DPS) / (SWING_FAST_DPS - SWING_SLOW_DPS), 0, 1);
+    float right = swing_angle_deg(aim_dps, timing, s->forehand[p]);
+    s->judge[p].timing_term_deg = swing_angle_deg(0, timing, s->forehand[p]);
+    s->judge[p].face_term_deg = right - s->judge[p].timing_term_deg;   // the twist, here
+    take_shot(s, p, strength, right, volley);
     return e.result;
+}
+
+// ---------------------------------------------------------------- racket stream
+
+void sim_on_racket(sim_t *s, int p, const racket_sample_t *r)
+{
+    if (s->racket_n[p] > 0 && r->t_ms <= s->racket[p][s->racket_head[p]].t_ms) return;
+    s->racket_head[p] = (s->racket_head[p] + 1) % RACKET_HISTORY;
+    s->racket[p][s->racket_head[p]] = *r;
+    if (s->racket_n[p] < RACKET_HISTORY) s->racket_n[p]++;
+}
+
+// The most the face is carried on when predicting it at the contact
+#define PREDICT_MAX_TURN_DEG 30.0f
+// ...and the turn rate at most this (the gyro's full scale)
+#define PREDICT_MAX_DPS 2000.0f
+
+// Player p's k-th newest racket sample (0 = the newest)
+static const racket_sample_t *racket_at(const sim_t *s, int p, int k)
+{
+    return &s->racket[p][(s->racket_head[p] - k + RACKET_HISTORY) % RACKET_HISTORY];
+}
+
+bool sim_racket_live(const sim_t *s, int p)
+{
+    return s->racket_n[p] > 0 && s->time_ms - racket_at(s, p, 0)->t_ms < RACKET_LIVE_MS;
+}
+
+// No racket sample in player r's window was fast enough. If they swung just
+// outside it, say so (EV_SWING, early or late); if they didn't swing, nothing.
+static void racket_whiff(sim_t *s, int r, double c, double window)
+{
+    const racket_sample_t *early = NULL, *late = NULL;
+    for (int k = 0; k < s->racket_n[r]; k++) {
+        const racket_sample_t *q = racket_at(s, r, k);
+        if (q->speed_dps < HIT_MIN_DPS) continue;
+        if (q->t_ms > c + window) late = q;                                   // ends at the first after it
+        else if (q->t_ms < c - window && q->t_ms >= c - window - WHIFF_REPORT_MS && !early) early = q;   // the last before it
+    }
+    const racket_sample_t *q = early && late ? ((c - window) - early->t_ms < late->t_ms - (c + window) ? early : late)
+                                             : (early ? early : late);
+    if (!q) return;
+    game_event_t e = { EV_SWING, r, false, q->speed_dps, 0, q == early ? SWING_EARLY : SWING_LATE,
+                       (float)(q->t_ms - s->contact_at_ms[r]), true, q->face_deg };
+    emit(s, e);
+    judge_begin(s, r, true, false, q->t_ms, q->speed_dps, q->face_deg);
+    s->judge[r].result = e.result;
+    s->judge[r].timing_ms = e.timing_ms;
+}
+
+// Judge receiver r's shot from their racket stream, once the samples reach
+// past the planned contact. The hit is at the sample nearest the contact
+// (the window's center) at which the racket turns at least HIT_MIN_DPS: the
+// last one up to it, else the first after it, within the window.
+static void racket_judge(sim_t *s, int r)
+{
+    if (!s->has_plan[r] || s->judged_contact_ms[r] == s->contact_at_ms[r]) return;
+    double window = s->plans[r].volley ? VOLLEY_HIT_WINDOW_MS : HIT_WINDOW_MS;
+    double c = s->contact_at_ms[r] + HIT_WINDOW_CENTER_MS;
+    int n = s->racket_n[r];
+    double newest = racket_at(s, r, 0)->t_ms;
+    // Decide at the contact, on the samples so far (they arrive ~10-30 ms
+    // late: waiting for one past the contact let the ball fly on ~1 m), if
+    // they reach within RACKET_PREDICT_MS of it; else once they pass it
+    bool at_contact = s->time_ms >= c && newest < c && newest >= c - RACKET_PREDICT_MS;
+    if (newest < c && !at_contact) return;
+
+    const racket_sample_t *hit = NULL;
+    for (int k = 0; k < n && !hit; k++) {
+        const racket_sample_t *q = racket_at(s, r, k);
+        if (q->t_ms < c - window) break;
+        if (q->t_ms <= c && q->speed_dps >= HIT_MIN_DPS) hit = q;
+    }
+    racket_sample_t predicted;
+    if (hit && at_contact && hit == racket_at(s, r, 0)) {
+        // Still swinging at the latest sample: hit at the contact, with the
+        // turn rate and the face carried on at their last rates of change
+        predicted = *hit;
+        predicted.t_ms = c;
+        const racket_sample_t *prev = n > 1 ? racket_at(s, r, 1) : NULL;
+        if (prev && hit->t_ms > prev->t_ms) {
+            float dt = (float)(c - hit->t_ms), span = (float)(hit->t_ms - prev->t_ms);
+            predicted.speed_dps = clampf(hit->speed_dps + (hit->speed_dps - prev->speed_dps) / span * dt,
+                                         HIT_MIN_DPS, PREDICT_MAX_DPS);
+            if (!isnan(hit->face_deg) && !isnan(prev->face_deg))
+                predicted.face_deg += clampf((hit->face_deg - prev->face_deg) / span * dt, -PREDICT_MAX_TURN_DEG,
+                                             PREDICT_MAX_TURN_DEG);
+        }
+        hit = &predicted;
+    }
+    if (!hit && at_contact) return;   // not swinging yet: wait for a late swing
+    for (int k = n - 1; k >= 0 && !hit; k--) {
+        const racket_sample_t *q = racket_at(s, r, k);
+        if (q->t_ms > c && q->t_ms <= c + window && q->speed_dps >= HIT_MIN_DPS) hit = q;
+    }
+    if (!hit && newest < c + window) return;   // a late swing may still come
+    s->judged_contact_ms[r] = s->contact_at_ms[r];
+    if (!hit) {
+        racket_whiff(s, r, c, window);
+        return;
+    }
+
+    game_event_t e = { EV_SWING, r, false, hit->speed_dps, 0, SWING_NO_BALL, 0, true, hit->face_deg };
+    float timing;
+    bool volley;
+    judge(s, r, (float)(s->time_ms - hit->t_ms), &e, &timing, &volley);
+    if (e.result == SWING_HIT && !in_reach(s, r)) e.result = SWING_LATE;   // the ball's gone past the racket
+    emit(s, e);
+    judge_begin(s, r, true, hit == &predicted, hit->t_ms, hit->speed_dps, hit->face_deg);
+    s->judge[r].result = e.result;
+    s->judge[r].timing_ms = e.timing_ms;
+    if (e.result != SWING_HIT) return;
+    float strength = clampf((hit->speed_dps - RACKET_SLOW_DPS) / (RACKET_FAST_DPS - RACKET_SLOW_DPS), 0, 1);
+    // Where the strings face, and (a little) how early or late: early pulls a
+    // forehand to the hitter's left and a backhand to their right
+    float pull = clampf(timing, -1, 1) * RACKET_TIMING_ANGLE_DEG;
+    float timing_term = s->forehand[r] ? pull : -pull;
+    float face_term = 0;
+    if (!isnan(hit->face_deg)) {
+        float u = clampf(hit->face_deg, -FACE_MAX_DEG, FACE_MAX_DEG) / FACE_MAX_DEG;
+        face_term = FACE_AIM_GAIN * FACE_MAX_DEG * (FACE_CURVE_K * u + (1 - FACE_CURVE_K) * u * u * u);
+    }
+    s->judge[r].timing_term_deg = timing_term;
+    s->judge[r].face_term_deg = face_term;
+    take_shot(s, r, strength, timing_term + face_term, volley);
 }
 
 void sim_on_button(sim_t *s, int p)
@@ -297,6 +498,23 @@ static void receiver_step(sim_t *s)
     int r = 1 - s->last_hitter;
     float past = sim_ball_past_line(s, r);
     bool autoplay = !s->is_controlled(r);
+    // A return decided early: play it when the ball reaches the racket (the
+    // planned contact), unless the plan has changed since
+    if (s->pending[r]) {
+        if (!s->has_plan[r] || s->contact_at_ms[r] != s->pending_contact_ms[r]) {
+            s->pending[r] = false;
+        } else if (past >= 0) {
+            s->pending[r] = false;
+            return_shot(s, r, s->pending_strength[r], s->pending_right_deg[r], s->pending_volley[r]);
+            return;
+        } else {
+            return;   // on its way to the racket
+        }
+    }
+    if (!autoplay && sim_racket_live(s, r)) {
+        racket_judge(s, r);
+        if (s->last_hitter == r) return;   // returned
+    }
 
     if (s->has_plan[r] && s->plans[r].volley) {
         if (s->bounces == 0 && past >= 0 && autoplay) {
@@ -318,7 +536,7 @@ static void receiver_step(sim_t *s)
                 s->hold_until_ms[r] = s->time_ms;
             }
         }
-        if (s->time_ms - s->contact_at_ms[r] > VOLLEY_HIT_WINDOW_MS) {
+        if (s->time_ms - s->contact_at_ms[r] - HIT_WINDOW_CENTER_MS > VOLLEY_HIT_WINDOW_MS) {
             // Volley window closed: play the chase if it's reachable, else let it go
             bool ok = s->has_chase && s->chase.reachable;
             s->has_plan[r] = ok;
@@ -338,7 +556,7 @@ static void receiver_step(sim_t *s)
             // PLACEHOLDER: no live input for this player, so return the ball automatically
             float speed = s->random();
             hit_toward_opponent(s, r, speed, -2.5f + 5 * s->random(), 1);
-        } else if (ball_gone(s, s->time_ms - s->contact_at_ms[r] > HIT_WINDOW_MS)) {
+        } else if (ball_gone(s, s->time_ms - s->contact_at_ms[r] - HIT_WINDOW_CENTER_MS > HIT_WINDOW_MS)) {
             point_to(s, s->last_hitter);   // the receiver let it go by
         }
     } else if (!s->has_plan[r] && ball_gone(s, past > HIT_ZONE_M)) {
@@ -371,7 +589,7 @@ static void step(sim_t *s)
     }
 
     if (s->state == GS_SERVE_WAIT) {
-        // Hold the ball beside the server (on their right) until they swing or press serve
+        // Hold the ball beside the server (on their right) until they press serve
         const mover_t *sv = &s->players[s->server];
         s->ball.x = sv->x + 0.4f * facing(s->server);
         s->ball.y = sv->y;
@@ -403,7 +621,7 @@ static void step(sim_t *s)
         if (s->state == GS_RALLY) point_to(s, 1 - s->last_hitter);
     }
     if (r.bounced) {
-        game_event_t e = { EV_BOUNCE, 0, fabsf(r.bounce_vz) > 0.5f, 0, 0, SWING_NO_BALL, 0 };
+        game_event_t e = { EV_BOUNCE, 0, fabsf(r.bounce_vz) > 0.5f, 0, 0, SWING_NO_BALL, 0, false, NAN };
         emit(s, e);
         if (s->state == GS_RALLY) {
             int receiver = 1 - s->last_hitter;

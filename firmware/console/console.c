@@ -46,7 +46,8 @@ render.c), and later that day the link diagnostics (the timestamped log)
 and the racket tracking (racket_track.c: the racket follows the remote);
 on 2026-12-03 the heartbeat log and LED; and on 2026-12-04 the move from a
 WiFi access point (UDP) to a Bluetooth LE central, following Hunter Adams'
-GATT client demo, with connection and packet logs.
+GATT client demo, with connection and packet logs; on 2026-12-08 the racket
+stream (every pose to core 1, timed on the game's clock, judging returns).
 
 Code OUTSIDE the banners is Hunter Adams' VGA animation demo (frame sync,
 core 1 launch, includes). VGA/ is copied unchanged from
@@ -84,6 +85,7 @@ VGA_Graphics/Animation_Demo.
 #include "sim.h"
 #include "render.h"
 #include "racket_track.h"
+#include "racket_stream.h"
 #include "racket_mount.h"
 #include "pico/sync.h"
 #include "pico/stdio_usb.h"
@@ -92,6 +94,8 @@ VGA_Graphics/Animation_Demo.
 
 #define FRAME_GPIO      3       // high while core 1 steps the game and draws a frame
 #define HAPTIC_HIT_MS   60      // buzz the hitter's remote this long on contact
+#define HAPTIC_ALIGN_MS 400     // ...and this long when a 5 s hold aligned its racket
+#define NOTICE_MS       3000    // an alignment's result stays on the HUD this long
 #define MAX_CATCHUP_STEPS 4     // after a stall, don't run more than this many game steps per frame
 
 // Give up on a connection attempt after this long and scan again
@@ -158,6 +162,7 @@ typedef struct {
 static remote_link_t links[2];
 
 static volatile int remote_last_swing_dps[2] = { 0, 0 };
+static volatile int remote_last_swing_mg[2] = { 0, 0 };
 
 static bool remote_connected(int p)
 {
@@ -166,7 +171,7 @@ static bool remote_connected(int p)
 
 // Swings and button presses, core 0 -> core 1
 typedef struct {
-    uint8_t type;      // PKT_SWING or PKT_BUTTON
+    uint8_t type;      // PKT_SWING, PKT_BUTTON or PKT_ALIGN
     uint8_t player;    // 0 or 1
     int16_t peak_dps;
     int16_t aim_dps;
@@ -174,24 +179,35 @@ typedef struct {
 } input_event_t;
 static queue_t input_queue;
 
-// Haptic requests, core 1 -> core 0 (BTstack stays on core 0): the player, 0 or 1
+// Haptic requests, core 1 -> core 0 (BTstack stays on core 0)
+typedef struct { uint8_t player; uint16_t ms; } haptic_req_t;
 static queue_t haptic_queue;
+// Alignment results, core 1 -> core 0 for the log: player, align_result_t
+typedef struct { uint8_t player, result; } align_log_t;
+static queue_t align_queue;
 // How the game judged each swing (core 1 -> core 0, which logs it: a printf
-// on core 1 holds the frame up for the UART and can make it miss the screen)
-typedef struct { uint8_t player; uint8_t result; int16_t timing_ms; } judged_t;
+// on core 1 holds the frame up for the UART and can make it miss the screen).
+// From the racket stream: the racket's turn rate and face at the hit.
+typedef struct {
+    uint8_t player, result;
+    bool    from_racket;
+    int16_t timing_ms, dps, face_deg;   // face_deg: FACE_UNKNOWN if there was none
+} judged_t;
+#define FACE_UNKNOWN (-32768)
 static queue_t judged_queue;
 
-// The latest PKT_POSE per player, core 0 -> core 1, behind a spin lock (a
-// quaternion is four floats, so a plain copy could tear)
+// Every PKT_POSE, core 0 -> core 1: the game judges returns from the racket
+// stream, so none may be skipped (100 a second per remote, ~4 per frame)
 typedef struct {
-    bool     fresh;          // not yet taken by core 1
-    quat_t   q;
-    uint16_t flags;
+    float    q[4];
     float    max_gyro_dps;
-    uint32_t rx_ms;
-} pose_in_t;
-static pose_in_t pose_in[2];
-static critical_section_t pose_lock;
+    uint32_t remote_ms;      // the remote's clock at the IMU sample
+    uint64_t rx_us;          // when it arrived, this clock
+    uint16_t flags;
+    uint8_t  player;         // 0 or 1
+} pose_event_t;
+static queue_t pose_queue;
+static volatile uint32_t pose_dropped = 0;   // pose_queue was full
 
 // Racket tracking (core 1), and a summary of it for the status line
 static racket_track_t trackers[2];
@@ -542,6 +558,9 @@ static void log_packet(int p, const tennis_pkt_t *pkt, uint64_t rx_us)
     case PKT_BUTTON:
         usb_log("[%7lu] RX P%d #%3u +%3ld ms BUTTON\r\n", t, p + 1, pkt->seq, gap_ms);
         break;
+    case PKT_ALIGN:
+        usb_log("[%7lu] RX P%d #%3u +%3ld ms ALIGN\r\n", t, p + 1, pkt->seq, gap_ms);
+        break;
     default:
         usb_log("[%7lu] RX P%d #%3u +%3ld ms type %u?\r\n", t, p + 1, pkt->seq, gap_ms, pkt->type);
         break;
@@ -570,7 +589,8 @@ static PT_THREAD (protothread_net(struct pt *pt))
 {
     PT_BEGIN(pt);
     while (1) {
-        PT_YIELD_UNTIL(pt, rx_tail != rx_head || !queue_is_empty(&haptic_queue) || !queue_is_empty(&judged_queue));
+        PT_YIELD_UNTIL(pt, rx_tail != rx_head || !queue_is_empty(&haptic_queue) || !queue_is_empty(&judged_queue) ||
+                           !queue_is_empty(&align_queue));
 
         while (rx_tail != rx_head) {
             const rx_entry_t *e = &rx_ring[rx_tail];
@@ -608,15 +628,11 @@ static PT_THREAD (protothread_net(struct pt *pt))
                 float q[4], max_gyro;
                 uint16_t flags;
                 pose_unpack(&e->pkt, q, &max_gyro, &flags);
-                critical_section_enter_blocking(&pose_lock);
-                pose_in[p].q = (quat_t){ q[0], q[1], q[2], q[3] };
-                pose_in[p].flags = flags;
-                pose_in[p].max_gyro_dps = max_gyro;
-                pose_in[p].rx_ms = now_ms();
-                pose_in[p].fresh = true;
-                critical_section_exit(&pose_lock);
+                pose_event_t pe = { { q[0], q[1], q[2], q[3] }, max_gyro, e->pkt.remote_ms, e->rx_us, flags,
+                                    (uint8_t)p };
+                if (!queue_try_add(&pose_queue, &pe)) pose_dropped++;
             }
-            if (e->pkt.type == PKT_SWING || e->pkt.type == PKT_BUTTON) {
+            if (e->pkt.type == PKT_SWING || e->pkt.type == PKT_BUTTON || e->pkt.type == PKT_ALIGN) {
                 int16_t age = e->pkt.type == PKT_SWING ? SWING_AGE_MS(&e->pkt) : 0;
                 // A real age is under ~250 ms (SWING_MAX_MS plus queueing)
                 if (age < 0 || age > 500) age = 0;
@@ -625,26 +641,47 @@ static PT_THREAD (protothread_net(struct pt *pt))
                 queue_try_add(&input_queue, &in);
                 if (e->pkt.type == PKT_SWING) {
                     remote_last_swing_dps[p] = e->pkt.peak_dps;
+                    remote_last_swing_mg[p] = e->pkt.peak_mg;
                     LOG("P%d swing %d dps (%u mg), gyro X %d, peak %d ms before it arrived", p + 1,
                         e->pkt.peak_dps, e->pkt.peak_mg, e->pkt.aim_dps, age);
-                } else {
+                } else if (e->pkt.type == PKT_BUTTON) {
                     LOG("P%d serve button", p + 1);
+                } else {
+                    LOG("P%d serve button held 5 s: align", p + 1);
                 }
             }
             rx_tail = (rx_tail + 1) % RX_RING_SIZE;
         }
 
-        uint8_t hp;
-        while (queue_try_remove(&haptic_queue, &hp)) remote_send_haptic(hp, HAPTIC_HIT_MS);
+        haptic_req_t hp;
+        while (queue_try_remove(&haptic_queue, &hp)) remote_send_haptic(hp.player, hp.ms);
 
-        // How the game judged each swing: tune HIT_WINDOW_MS (game_const.h) from these
+        align_log_t al;
+        while (queue_try_remove(&align_queue, &al)) {
+            static const char *why[] = { "aligned: the head's direction is now straight ahead",
+                                         "NOT aligned: no live pose from the remote",
+                                         "NOT aligned: the racket was moving (hold it still)",
+                                         "NOT aligned: the racket wasn't pointed at the screen (within 45 deg of level)" };
+            LOG("P%d %s", al.player + 1, al.result < 4 ? why[al.result] : "?");
+        }
+
+        // How the game judged each swing: tune HIT_WINDOW_MS and
+        // HIT_WINDOW_CENTER_MS (the average of these timings; game_const.h) from these
         judged_t j;
         while (queue_try_remove(&judged_queue, &j)) {
             static const char *word[] = { "no ball coming", "serve", "HIT", "EARLY", "LATE" };
             const char *w = j.result < 5 ? word[j.result] : "?";
-            if (j.result == SWING_HIT || j.result == SWING_EARLY || j.result == SWING_LATE)
-                LOG("P%d swing judged %s: peak %+d ms from the planned contact (window +/-%.0f ms, volley +/-%.0f)",
-                    j.player + 1, w, j.timing_ms, HIT_WINDOW_MS, VOLLEY_HIT_WINDOW_MS);
+            if (j.from_racket) {
+                char face[16];
+                if (j.face_deg == FACE_UNKNOWN) snprintf(face, sizeof(face), "flat");
+                else snprintf(face, sizeof(face), "%+d deg", j.face_deg);
+                LOG("P%d racket judged %s: %+d ms from the planned contact (window %+.0f +/-%.0f ms, volley +/-%.0f), "
+                    "turning %d deg/s (hit at %.0f, full %.0f), face %s",
+                    j.player + 1, w, j.timing_ms, HIT_WINDOW_CENTER_MS, HIT_WINDOW_MS, VOLLEY_HIT_WINDOW_MS, j.dps,
+                    HIT_MIN_DPS, RACKET_FAST_DPS, face);
+            } else if (j.result == SWING_HIT || j.result == SWING_EARLY || j.result == SWING_LATE)
+                LOG("P%d swing judged %s: peak %+d ms from the planned contact (window %+.0f +/-%.0f ms, volley +/-%.0f)",
+                    j.player + 1, w, j.timing_ms, HIT_WINDOW_CENTER_MS, HIT_WINDOW_MS, VOLLEY_HIT_WINDOW_MS);
             else
                 LOG("P%d swing judged: %s", j.player + 1, w);
         }
@@ -700,9 +737,9 @@ static PT_THREAD (protothread_status(struct pt *pt))
         }
         uint32_t frames = frame_count;
         LOG("%s; %s; racket P1 %d%% %+d deg, P2 %d%% %+d deg; "
-            "rx ring max %lu dropped %lu; %lu fps, frame max %lu us, overruns %lu",
+            "rx ring max %lu dropped %lu, poses dropped %lu; %lu fps, frame max %lu us, overruns %lu",
             rl[0], rl[1], track_pct[0], track_heading[0], track_pct[1], track_heading[1],
-            (unsigned long)rx_high_water, (unsigned long)rx_dropped,
+            (unsigned long)rx_high_water, (unsigned long)rx_dropped, (unsigned long)pose_dropped,
             (unsigned long)(frames - last_frames), (unsigned long)frame_us_max, (unsigned long)frame_overruns);
         last_frames = frames;
         frame_us_max = 0;
@@ -722,6 +759,15 @@ static float rand01(void) { return (float)rand() / ((float)RAND_MAX + 1.0f); }
 static swing_result_t last_result[2];
 static int last_timing_ms[2];
 static bool swung[2];
+// ...when the racket stream judged it: its turn rate and face at the hit
+static bool last_from_racket[2];
+static int last_racket_dps[2], last_face_deg[2];
+// The last alignment's result, on the HUD until notice_until_ms
+static char notice[40];
+static uint32_t notice_until_ms;
+
+// Each remote's clock against this one, to time its racket samples
+static racket_clock_t clocks[2];
 
 static void handle_game_events(void)
 {
@@ -734,9 +780,13 @@ static void handle_game_events(void)
             last_result[p] = ev[i].result;
             last_timing_ms[p] = (int)lroundf(ev[i].timing_ms);
             swung[p] = true;
+            last_from_racket[p] = ev[i].from_racket;
+            last_racket_dps[p] = (int)lroundf(ev[i].peak_dps);
+            last_face_deg[p] = isnan(ev[i].face_deg) ? FACE_UNKNOWN : (int)lroundf(ev[i].face_deg);
             // Core 0 logs it (no printing on core 1)
             int t = last_timing_ms[p] < -32768 ? -32768 : (last_timing_ms[p] > 32767 ? 32767 : last_timing_ms[p]);
-            judged_t j = { (uint8_t)p, (uint8_t)ev[i].result, (int16_t)t };
+            judged_t j = { (uint8_t)p, (uint8_t)ev[i].result, ev[i].from_racket, (int16_t)t,
+                           (int16_t)last_racket_dps[p], (int16_t)last_face_deg[p] };
             queue_try_add(&judged_queue, &j);
             break;
         }
@@ -744,8 +794,8 @@ static void handle_game_events(void)
             sound_play(SFX_HIT);
             // Buzz the hitter's remote on contact
             if (remote_connected(ev[i].player)) {
-                uint8_t p = (uint8_t)ev[i].player;
-                queue_try_add(&haptic_queue, &p);
+                haptic_req_t h = { (uint8_t)ev[i].player, HAPTIC_HIT_MS };
+                queue_try_add(&haptic_queue, &h);
             }
             break;
         case EV_BOUNCE: if (ev[i].loud) sound_play(SFX_BOUNCE); break;
@@ -778,14 +828,40 @@ static PT_THREAD (protothread_frame(struct pt *pt))
                 // before that the swing peaked. Network latency (a few ms) isn't counted.
                 float age_ms = last_us > in.peak_us ? (last_us - in.peak_us) / 1000.0f : 0;
                 sim_on_swing(&sim, in.player, in.peak_dps, in.aim_dps, age_ms);
+            } else if (in.type == PKT_ALIGN) {
+                // Held 5 s, head pointed at the screen: that's straight ahead
+                align_result_t a = racket_track_align(&trackers[in.player]);
+                static const char *say[] = { "racket aligned", "no racket data: not aligned",
+                                             "hold still to align", "point the racket at the screen to align" };
+                snprintf(notice, sizeof(notice), "P%d: %s", in.player + 1, say[a]);
+                notice_until_ms = now_ms() + NOTICE_MS;
+                align_log_t al = { in.player, (uint8_t)a };
+                queue_try_add(&align_queue, &al);
+                if (a == ALIGN_OK) {
+                    haptic_req_t h = { in.player, HAPTIC_ALIGN_MS };
+                    queue_try_add(&haptic_queue, &h);
+                }
             } else {
-                // "Point at the screen and press serve": the racket's heading
-                // is now toward the net. Any press re-centres, even one the
-                // game ignores.
-                racket_track_snap(&trackers[in.player]);
                 sim_on_button(&sim, in.player);
             }
         }
+
+        // Every pose since the last frame: to the racket tracker (drawing),
+        // and as a racket sample on the game's clock (hitting). The game is
+        // at this clock's last_us - acc_us.
+        pose_event_t pe;
+        float frame_gyro[2] = { 0, 0 };
+        while (queue_try_remove(&pose_queue, &pe)) {
+            int p = pe.player;
+            racket_track_pose(&trackers[p], (quat_t){ pe.q[0], pe.q[1], pe.q[2], pe.q[3] }, pe.flags,
+                              pe.max_gyro_dps, (uint32_t)(pe.rx_us / 1000));
+            if (pe.max_gyro_dps > frame_gyro[p]) frame_gyro[p] = pe.max_gyro_dps;
+            racket_sample_t rs;
+            if (racket_stream_sample(&clocks[p], &trackers[p], pe.flags, pe.max_gyro_dps, pe.remote_ms, pe.rx_us,
+                                     sim.time_ms, last_us - acc_us, &rs))
+                sim_on_racket(&sim, p, &rs);
+        }
+        for (int p = 0; p < 2; p++) racket_clock_creep(&clocks[p], start - last_us);
 
         acc_us += start - last_us;
         float dt_s = (start - last_us) / 1e6f;
@@ -797,17 +873,14 @@ static PT_THREAD (protothread_frame(struct pt *pt))
             acc_us -= step_us;
         }
 
-        // Racket tracking: take any new poses, then each player's racket as
-        // their remote holds it, and how much of the drawn racket that is
-        pose_in_t poses[2];
-        critical_section_enter_blocking(&pose_lock);
-        for (int p = 0; p < 2; p++) { poses[p] = pose_in[p]; pose_in[p].fresh = false; }
-        critical_section_exit(&pose_lock);
+        // Racket tracking (the poses went to the trackers above): each
+        // player's racket as their remote holds it, and how much of the drawn
+        // racket that is
         racket_override_t rackets[2];
         uint32_t now = now_ms();
         for (int p = 0; p < 2; p++) {
-            if (poses[p].fresh)
-                racket_track_pose(&trackers[p], poses[p].q, poses[p].flags, poses[p].max_gyro_dps, poses[p].rx_ms);
+            // How fast the racket's turning: this frame's poses, else the last one's
+            rackets[p].speed_dps = frame_gyro[p] > 0 ? frame_gyro[p] : trackers[p].max_gyro_dps;
             qvec_t d, n;
             rackets[p].weight = racket_track_update(&trackers[p], p, now, dt_s, &d, &n);
             rackets[p].dir = (vec3_t){ d.x, d.y, d.z };
@@ -820,9 +893,14 @@ static PT_THREAD (protothread_frame(struct pt *pt))
         for (int p = 0; p < 2; p++) {
             hud.connected[p] = remote_connected(p);
             hud.last_swing_dps[p] = remote_last_swing_dps[p];
+            hud.last_swing_mg[p] = remote_last_swing_mg[p];
             hud.last_result[p] = last_result[p];
             hud.last_timing_ms[p] = last_timing_ms[p];
             hud.swung[p] = swung[p];
+            hud.notice = now_ms() < notice_until_ms ? notice : NULL;
+            hud.from_racket[p] = last_from_racket[p];
+            hud.racket_dps[p] = last_racket_dps[p];
+            hud.face_deg[p] = last_face_deg[p] == FACE_UNKNOWN ? HUD_NO_FACE : last_face_deg[p];
             hud.link[p] = link_state_name[links[p].state];
         }
         render_frame(&sim, &hud, rackets, dt_s);
@@ -881,9 +959,10 @@ int main(){
   gpio_set_dir(FRAME_GPIO, GPIO_OUT);
   gpio_put(FRAME_GPIO, 0);
   queue_init(&input_queue, sizeof(input_event_t), 16);
-  queue_init(&haptic_queue, sizeof(uint8_t), 8);
+  queue_init(&haptic_queue, sizeof(haptic_req_t), 8);
+  queue_init(&align_queue, sizeof(align_log_t), 4);
   queue_init(&judged_queue, sizeof(judged_t), 8);
-  critical_section_init(&pose_lock);
+  queue_init(&pose_queue, sizeof(pose_event_t), 32);
   racket_track_init(&trackers[0], (quat_t)RACKET_MOUNT_P1);
   racket_track_init(&trackers[1], (quat_t)RACKET_MOUNT_P2);
   srand(time_us_32());

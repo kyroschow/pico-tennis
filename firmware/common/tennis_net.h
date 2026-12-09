@@ -49,11 +49,20 @@ enum tennis_pkt_type {
     // remote -> console
     PKT_STATUS    = 1, // once a second: the remote's diagnostics (layout below)
     PKT_SWING     = 2, // a swing was detected; see the swing fields below
-    PKT_BUTTON    = 3, // serve button pressed
+    PKT_BUTTON    = 3, // serve button pressed and let go within SERVE_PRESS_MAX_MS: serve
+    PKT_ALIGN     = 5, // serve button held ALIGN_PRESS_MS: the racket's head is
+                       // pointed at the screen (console: racket_track_align)
     PKT_POSE      = 4, // the remote's orientation, POSE_HZ times a second (layout below)
     // console -> remote
     PKT_HAPTIC    = 10 // buzz the motor for duration_ms
 };
+
+// The serve button (remote.c): a press let go within SERVE_PRESS_MAX_MS
+// serves (PKT_BUTTON, on release); one held ALIGN_PRESS_MS aligns (PKT_ALIGN,
+// sent at that moment, with a short buzz to say "let go"). A hold in between
+// does nothing.
+#define SERVE_PRESS_MAX_MS 1000
+#define ALIGN_PRESS_MS     5000
 
 // A remote sends its status this often. Whether it's connected is the BLE
 // link's business: it's disconnected TENNIS_CONN_SUPERVISION after the last
@@ -119,7 +128,8 @@ _Static_assert(sizeof(tennis_pkt_t) == 20, "tennis_pkt_t must stay 20 bytes");
 //   duration_ms qx   | unit quaternion, board -> world (z up, heading
 //   pitch_cdeg  qy   | arbitrary), each times 16384 (Q14)
 //   roll_cdeg   qz  /
-//   aim_dps     largest |gyro| since the previous pose, deg/s
+//   aim_dps     largest |gyro| since the previous pose, deg/s (the console
+//               judges a return from these: game/sim.c, racket_judge)
 //   peak_mg     POSE_* flags (below)
 // POSE flags
 #define POSE_BIAS_VALID   0x01  // the gyro bias has been measured (a still second)

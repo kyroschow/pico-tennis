@@ -129,17 +129,24 @@ Each remote works out its orientation (`remote/imu_filter.c`, a Mahony filter at
 1 kHz) and sends it 100 times a second (`PKT_POSE`). The console draws that
 player's racket pointing the same way (`console/racket_track.c`).
 
-1. **Mount the board.** Run `python3 tools/mount_cal.py /dev/cu.usbmodemXXXX` with
-   the remote plugged in, and paste the line it prints into
-   `console/racket_mount.h`. The default assumes the board's y runs along the
-   handle toward the head and its z points out of the front face. Redo it if the
-   board moves.
+1. **The board's mount** is in `console/racket_mount.h`. Both remotes are set
+   for the boards as mounted: +x along the handle toward the head, +z out of the
+   face (that face is the front), +y across the face (the player's right with
+   the racket upright, front face to the screen). If a board is remounted another way, run
+   `python3 tools/mount_cal.py /dev/cu.usbmodemXXXX` with the remote plugged in
+   and paste the line it prints there.
 2. **Hold the remote still for a second** after it starts. That measures the
    gyro's offset, and a short buzz says tracking is ready. Until then, and
    whenever its poses stop, the racket plays the auto stroke.
-3. **Point at the screen and press serve** to re-centre the heading. The MPU6050
-   has no compass, so heading drifts. It also re-centres slowly by itself while
-   the remote is held still.
+3. **Align: point the racket's head at the screen and hold the serve button
+   5 s**, still (within 45° of level). A short buzz at 5 s says let go; a long
+   one after it says it aligned (the HUD and log say why if not). The MPU6050
+   has no compass, so heading drifts: align again when aim feels off, and
+   after the log says "IMU STOPPED RESPONDING". The hold also power-cycles the IMU (2 s in), which recovers one that
+   has stopped answering (the only way to: a short press doesn't).
+
+A short press of the serve button (let go within 1 s) serves; only the button
+serves, not a swing.
 
 The log lines to check:
 - **Remote:** `IMU ISR max N us`, the filter's cost. It must stay well under
@@ -250,12 +257,85 @@ The remote's status (once a second) carries its reset cause, IMU state, IMU
 ISR time and dropped packets, so this works for a remote on battery with no
 USB cable.
 
+## Emulator: the whole system on the laptop
+
+```
+firmware/test/run.sh emu build/emu/normal duration=20
+open build/emu/normal/index.html
+```
+
+`test/emu.c` runs the real code: P1's racket follows a motion model (one swing
+per ball, timed against the planned contact) through the remotes' mount into
+IMU samples; the remote's filter and swing detector; a Bluetooth link model;
+and the console's frame loop with the game, racket tracking and VGA drawing.
+The page plays back the actual frames with time-aligned charts (turn rate,
+face, |a|, racket-to-ball distance) and a table of every swing judgment. The
+parameters (swing timing, speed, face, noise, drift, a stuck IMU, link
+retries, the racket stream off) are listed at the top of `test/emu.c`, e.g.
+`timing=-80,0,60 face=10 stuck_at=6 stuck_for=6 stuck_kind=1`.
+
+Sweeps of the return's direction, forehands and backhands, on one page:
+
+```
+firmware/test/run.sh emu build/emu/sweep_timing duration=100 aim_alt=1 per_side=1 timing=-140,-100,-70,-40,-20,0,20,40,70,100 face=0
+firmware/test/run.sh emu build/emu/sweep_face duration=100 aim_alt=1 per_side=1 timing=0 face=-40,-30,-20,-10,0,10,20,30,40
+python3 tools/emu_sweep.py build/emu/sweeps.html build/emu/sweep_timing build/emu/sweep_face
+```
+
+Every angle from -18 to +18 degrees and the timing each needs (`tools/emu_angles.py`):
+a fine timing sweep with `frames=0` (quick, trace only), then one run per stroke
+with `aim_side=1` (forehands) or `aim_side=2` (backhands), `per_side=1` and the
+inverted timings in target order; `frame_every=2` keeps long runs light.
+
+To try game constants without changing the firmware, set `EMU_CFLAGS` (the
+constant must be `#ifndef`-guarded in `game/game_const.h`, as `FACE_AIM_GAIN`,
+`FACE_MAX_DEG` and `FACE_CURVE_K` are; this one is the old straight mapping):
+
+```
+EMU_CFLAGS="-DFACE_AIM_GAIN=0.5f -DFACE_MAX_DEG=40.0f -DFACE_CURVE_K=1.0f" firmware/test/run.sh emu build/emu/try ...
+```
+
+`tools/emu_compare.py` puts up to three such settings side by side (curves,
+where the returns land, a rally with the same swings, and the numbers):
+`python3 tools/emu_compare.py build/emu/compare.html "<label>|<map_dir>|<rally_dir>" ...`.
+
 ## First things to tune
 
+Returns are judged from the racket stream (`game/game_const.h`, "The racket
+stream"; `docs/PLAN.md`). In order:
+
+0. **Accelerometer** (`remote/accel_cal.h`): run `tools/accel_cal.py` for each
+   remote once (six still poses, each board axis up and down). P1 is done; P2
+   isn't. An uncorrected MPU6050 can be ~0.15 g off on an axis.
+1. **Mount** (`console/racket_mount.h`): set for both remotes as mounted (+x
+   toward the head, +z out of the front face, +y across). Rerun
+   `tools/mount_cal.py` only if a board is remounted. The face direction, and
+   the alignment, are only as good as this. Then, before each game, align
+   (head pointed at the screen, hold serve 5 s).
+2. **`HIT_MIN_DPS`** (400): the turn rate that counts as swinging. Watch the
+   log's `turning N deg/s` lines: well under a gentle real swing, well over
+   waggling the racket while waiting.
+3. **`RACKET_FAST_DPS`** (1500): about your hardest swings' turn rate, so power
+   spans soft to hard. The gyro reads up to 2000 deg/s.
+4. **`HIT_WINDOW_CENTER_MS`** (0): the average of the `ms from the planned
+   contact` on swings that felt on time.
+5. **`FACE_AIM_GAIN`** (0.24), **`FACE_MAX_DEG`** (75) and **`FACE_CURVE_K`**
+   (0.35, an S-curve: flat near a square face): if returns go wide at random,
+   or always to one side, lower `FACE_CURVE_K` (more forgiving near straight)
+   or the gain (0 turns face aim off; then `RACKET_TIMING_ANGLE_DEG` alone
+   steers, so raise it to ~15). Faster real swings narrow the timing for each
+   angle; check the log's `face` at each hit.
+6. **`HIT_WINDOW_MS`** (±150): narrower makes timing matter more.
+
+For the swing packets (serving, and returns when the stream is down):
+
 - `remote.c`: the swing detector's `ACCEL_START_G`, `ACCEL_END_G` and
-  `ACCEL_FAST_G` (full power), from Patrick's tests. In the game,
-  `AIM_DEADBAND_DPS` and `HIT_ANGLE_DEG` (`game/game_const.h`). Check that
-  a twist to the player's left reads positive gx once the board is in the
+  `ACCEL_FAST_G` (full power: set it to about your hardest swings' peak g,
+  which the HUD shows after each swing). In the game (`game/game_const.h`):
+  `AIM_DEADBAND_DPS` and `HIT_ANGLE_DEG` (the twist), `TIMING_ANGLE_DEG`
+  (how much early/late steers), and `HIT_WINDOW_MS` / `HIT_WINDOW_CENTER_MS`
+  (set the center to the average timing the HUD and log show). Check that a
+  twist to the player's left reads positive gx once the board is in the
   handle. Use the IMU dashboard (above) while swinging.
 - `remote.c`: measure the IMU ISR on GPIO 2. The RP2040 has no FPU, so its
   floats run in software.

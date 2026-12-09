@@ -130,7 +130,7 @@ The SDK allows one `PICO_BOARD` per build directory.
 | Piece | State |
 |---|---|
 | Console (`tennis_console`, Pico 2 W) | Written and builds; the game and the drawing are checked on the laptop (above). **Not yet run on hardware.** Check first: VGA picture, `fps`/frame-time and `overruns` in the once-a-second log, sound, both remotes joining |
-| Remotes (`tennis_remote_p1/p2`, Pico W) | Builds; Patrick's swing logic integrated. The serve button power-cycles the IMU (VCC on GP10) |
+| Remotes (`tennis_remote_p1/p2`, Pico W) | Builds; Patrick's swing logic integrated. Holding the serve button 2 s power-cycles the IMU (VCC on GP10) |
 | IMU dashboard (`web/`) | In use for tuning the remotes. The web game was removed on 2026-12-03 |
 
 ### Next
@@ -525,6 +525,175 @@ above moves it in one frame, and the later the swing arrives, the further.
 - The drawn ball (`sim_ball_drawn`) glides from where it was drawn onto the
   new path over `BALL_BLEND_MS` (150 ms, smoothstep), after a late hit and
   for the serve toss. The physics ball still jumps, so the game is unchanged.
+
+**No jump, timing steers, real strength** (2026-12-08). The smoothed ball
+above still snapped: a hit played from the ball's position at the peak
+turns around up to 2–3 m from the player (the window is ±150 ms of a
+~17 m/s ball), and the fast-forward adds (incoming + outgoing speed) × the
+swing's delay, about 2 m for 60 ms, closed in 150 ms.
+- **The return leaves from where the ball is drawn** when the swing arrives.
+  Only the judging (hit, early, late, and how far into the window) goes back
+  to the peak. The ball turns around a few tens of ms after the real peak,
+  which can't be avoided without predicting swings. `BALL_BLEND_MS` is now
+  only for the serve toss.
+- **Timing steers the shot**, as in real tennis: early pulls a forehand
+  cross-court (the hitter's left) and a backhand to their right, late pushes
+  the other way: `TIMING_ANGLE_DEG` (15°) at the window's edge, in
+  proportion inside it. The twist (gyro X past `AIM_DEADBAND_DPS`) still adds
+  `HIT_ANGLE_DEG`; the landing stays within `MAX_AIM_X`.
+- **`HIT_WINDOW_CENTER_MS`** (0) moves the window, for players whose swings
+  peak consistently early or late of the contact.
+- **A groundstroke may peak before the bounce**, inside the window. The bounce
+  is a median 200 ms before the planned contact (10th percentile 167, minimum
+  67, over 30 min of auto rallies), so the old rule shortened the early side
+  of the window for only about 8% of shots, the fastest and flattest.
+- **Swings can go out wide** (`MAX_SHOT_X`, doubles sideline + 1.5 m). Shots
+  used to be clamped to `MAX_AIM_X`, inside the singles court, so no swing
+  ever lost the point. The bounce check already gives the point away for a
+  ball out past the singles sideline. Depth is still kept inside the
+  baseline. `HIT_ANGLE_DEG` 30 → 10: 30° is ~10 m across, so with no clamp
+  every twisted swing would land out. The auto-player still aims inside.
+- **`ACCEL_FAST_G` 4 → 8 g**: at 4 g nearly every swing read full strength
+  (1500 on the HUD). 8 g is a guess; the HUD now shows each swing's peak g
+  to tune it.
+
+**Returns judged from the racket stream** (2026-12-08). One swing packet,
+with one gyro sample at the peak |a|, decided hit or miss, power and
+direction; and the ball turned around wherever it was when the packet came,
+often metres from the racket. Now a remote-controlled receiver's return is
+judged from the remote's pose stream (`PKT_POSE`, 100 Hz: orientation and the
+fastest turn rate since the last pose), which was already being sent for
+the on-screen racket. No change to the remotes.
+- **Console:** every pose goes to core 1 (`pose_queue`; before, only the
+  latest each frame). Each becomes a racket sample (`racket_sample_t`): its
+  time on the game's clock (the remote's clock plus the offset of the
+  fastest delivery seen, creeping up 1 ms/s to follow drift), the turn rate,
+  and where the strings face (`racket_track_face_deg`: degrees right of the
+  net, whichever face is toward it; none if tilted over 60° from vertical).
+- **Game (`racket_judge`):** once the samples reach past the planned contact,
+  the hit is at the sample nearest it, within the window, turning at least
+  `HIT_MIN_DPS`: the last one up to the contact, else the first after it.
+  Power is the turn rate then (`RACKET_SLOW_DPS`..`RACKET_FAST_DPS`);
+  direction is the face then (capped at `FACE_MAX_DEG`, × `FACE_AIM_GAIN` on
+  an S-curve, `FACE_CURVE_K`)
+  plus a little timing (`RACKET_TIMING_ANGLE_DEG`). A swing that's over
+  before the contact hits from its tail, one that starts late from its
+  start: weaker, and the face pulled or pushed, so timing matters on its
+  own. No fast sample in the window: if one is just outside it, `EV_SWING`
+  says early or late; then the ball goes by.
+- The ball turns around about one delivery after the contact (~25 ms,
+  ~0.4 m), where the stroke meets it.
+- **Swing packets** still serve. In a rally they're ignored while the stream
+  is live (a sample in the last `RACKET_LIVE_MS`), and judge as before when
+  it isn't.
+- **Racket assist (render.c):** within `ASSIST_HOLD_S` of the contact or a hit
+  (fading over `ASSIST_FADE_S`), the drawn racket gives way to the stroke
+  that meets the ball: fully after a hit, before it as much as the remote is
+  swinging. A racket held still stays the remote's, so a ball let go passes it.
+- HUD and log show the racket's turn rate, timing and face at each hit.
+
+**Ball meets the racket; serve and align on the button** (2026-12-09).
+- **The racket judge decides at the contact.** Waiting for a sample past the
+  contact (samples arrive ~10–30 ms late, plus a step) let the ball fly on
+  ~1.15 m before it turned around, so the stroke (at the contact) missed it.
+  Now, at the contact, if the newest sample is within `RACKET_PREDICT_MS`:
+  the last fast sample up to it hits; if that's the newest, its turn rate and
+  face are carried on to the contact at their last rates of change. A swing
+  that hasn't started waits for its samples, as before.
+- **The stroke re-aims at the turnaround** (`sim_t.hit_ball`, render.c) on
+  each hit, so a late hit is met where the ball actually turned around.
+- Racket head to ball at the turnaround, with the assist (20 serves): 0.02 m
+  for swings peaking 100 ms early to 20 ms late; 0.15 m at 50 ms late;
+  0.89 m at 100 ms late (the ball is behind the player, out of reach).
+- **Only the button serves** (a press let go within 1 s, on release); a
+  swing doesn't.
+- **Align: hold the button 5 s**, head pointed at the screen (`PKT_ALIGN`,
+  `racket_track_align`): the long axis's heading becomes 0. Replaces "point
+  at the screen and press serve", whose snap ran on every serve. Refused (HUD
+  and log say why) unless the pose is live, still and within 45° of level.
+  Buzzes: short at 5 s (let go), long when aligned. (First version, same day:
+  racket upright, strings to the screen, either face. Two identical faces
+  meant a heading error over 90° aligned the back face, 180° off: common on
+  the first alignment after power-on, when the heading is arbitrary. The head
+  and the handle can't be confused, so any error is corrected.)
+- **The IMU power cycle moved into the hold** (2 s in). It ran on every
+  press; the filter stands still while the IMU is out (0.4 s), so any turn
+  then became heading error, which the per-serve snap used to hide. A press
+  no longer power-cycles at all (2026-12-09): the hold covers an IMU that
+  never answered too.
+
+**First play test of the racket stream: it never turned on** (2026-12-09).
+All 31 hits were judged from swing packets; `racket P1 0%` throughout. P1's
+accelerometer read |a| = 1.175 g lying still (offset −0.15 g on z), so the
+gyro bias, which needed |a| within 0.05 g of 1, was never measured, and the
+console ignores poses without it. Also from the log: swing packets arrived a
+median 41 ms after the peak (max 95), so returns turned around behind the
+racket; hits averaged 20 ms early; peaks reached 12.8 g.
+- The bias check now takes |a| within 0.25 g of 1: the gyro's 4 deg/s band
+  says "still".
+- Each remote's accelerometer is corrected per axis (`remote/accel_cal.h`,
+  `a = (raw - offset) * scale`), measured with `tools/accel_cal.py` (six still
+  poses, a Gauss-Newton fit of offset and scale). P1: offset (+0.061, −0.024,
+  −0.155) g, scale (1.003, 1.004, 0.973); earlier still readings of
+  0.878–1.175 g come out at 0.994–1.002 g.
+- The mount was corrected: board +x along the handle toward the head, +z out
+  of the face, +y across.
+- P1's IMU dropped out three times while the racket was being turned over
+  (identical readings, the ISR over 1 ms, no poses): a loose connection.
+  The remote doesn't detect it: `mpu6050_read_raw` ignores I2C errors.
+
+**A laptop emulator, and the heading leak removed** (2026-12-09).
+`firmware/test/emu.c` (`run.sh emu <dir>`) runs the remote's filter and swing
+detector (now `remote/swing_detect.c`), a BLE link model, and the console's
+frame loop (the pose timing now `console/racket_stream.c`) with the game,
+tracker and drawing, on a swing motion model; `tools/emu_view.py` makes a page
+with the frames, charts and every judgment (`sim_t.judge`).
+- **The heading leak corrupted the face.** While still, it turned the heading
+  so the racket pointed at the screen. A racket resting at the player's side
+  after a follow-through got "corrected" by up to 90°: mean face error 53°
+  after alignment, 3.7° without the leak. Removed; the 5 s alignment sets
+  the heading.
+- With tracking right, the racket meets the ball within 2–6 cm on stream hits.
+- A stuck IMU (garbage readings, poses starved) reproduces the "hit way after
+  it passes" seen on P1: fake swing packets decided 185–200 ms after their
+  peak, the ball 1.7–2.1 m past the contact, the racket 1.2–1.6 m from it.
+- Direction is still very timing-sensitive: the face turns ~1°/ms, so 40 ms
+  late at `FACE_AIM_GAIN` 0.5 lands out wide. (Since eased: the S-curve below.)
+
+**Returns turn around at the racket** (2026-12-09). In the emulator
+(`stream=0`, swing packets judging, as on P1 without a gyro bias), an early
+swing's packet turned the ball up to 1.7 m in front of the player (100 ms
+before the contact), a late one up to 2.1 m behind: the return left from
+wherever the ball was when the packet arrived.
+- **A hit decided before the ball reaches the planned contact waits for it**
+  (`take_shot`, `sim_t.pending`): its strength and direction are kept, and
+  it's played when the ball gets there. The hit sound and buzz come then.
+  More swings at the same ball are ignored meanwhile.
+- **A hit decided with the ball more than `REACH_PAST_M` (0.4 m) past the
+  contact is late**, from swing packets or the racket stream: the ball goes by.
+- Timing sweeps (−140 to +140 ms, 90 s each): every return now turns around
+  0–34 ms after the contact, 0–0.25 m past it, the drawn racket within
+  0.11 m. Swings peaking ~100 ms or more late are late. With swing packets,
+  which arrive 30–40 ms after the peak, an on-time swing is usually already
+  out of reach: the fallback needs ~30 ms early.
+
+**A forgiving face mapping; strings drawn toward the shot** (2026-12-09).
+- **Face term on an S-curve** (`FACE_AIM_GAIN` 0.24, `FACE_MAX_DEG` 75,
+  `FACE_CURVE_K` 0.35, was 0.5 / 40 / straight): flat near a square face,
+  steeper toward the sides. Compared in the emulator (`tools/emu_compare.py`,
+  `build/emu/compare.html`) against the old mapping and a straight 0.24 / 75:
+  timing per 2° of return near straight 3.6 → 8.0 → 14.6 ms; returns up to
+  about ±16–18°; landing in for human-like timing (10 ms early ± 35 ms)
+  72% → 88% → 94%; a 40-swing rally 23/34 → 35/41 → 44/48 in. The cost: the
+  ball follows the real strings less (mean 17.6° → 24.2° apart), so players
+  steer mostly by timing.
+- **Strings toward the shot (render.c, `turn_to_shot`):** just after a hit,
+  with the assist's hold and fade, the drawn racket turns about the middle
+  of its strings (which stay on the ball) so they face the ball's flight, up
+  to `STRINGS_TURN_MAX_DEG` (35). The ball now leaves along the drawn strings'
+  normal (0° apart, was 7.2° mean, 26.5° max); the racket stays 4–5 cm from
+  the ball. On a big turn the handle end leaves the body by a few pixels for
+  a frame or two.
 
 The serve now alternates every point (there's no game scoring yet), so P2
 gets to serve.
@@ -992,7 +1161,7 @@ marked *(est.)* are estimates, not measurements.
 | Packet | **`PKT_POSE = 4`**, the same 20 bytes: a Q14 quaternion, peak gyro, and flags | It fits the v2 layout with no new fields |
 | Pose rate | **`POSE_HZ` = 100** per remote, a `#define` | Every 59.5 Hz VGA frame gets a fresh pose. About 4% of airtime *(est.)* |
 | Mount (board → racket) | A constant per player on the console, found once with a two-pose gravity calibration (`tools/mount_cal.py`) | It only needs gravity, so yaw drift can't affect it |
-| Yaw (no magnetometer) | Console side: **"point at the screen and press serve" snaps heading to 0**, plus a **slow leak toward 0 while the remote is still**. Swings use the full gyro yaw | Drift is slow and swings are short, so short-term gyro yaw is accurate |
+| Yaw (no magnetometer) | Console side: **holding serve 5 s with the head pointed at the screen sets heading to 0** (until 2026-12-09: "point at the screen and press serve") (the slow leak toward 0 while still was removed 2026-12-09: it corrupted the face). Swings use the full gyro yaw | Drift is slow and swings are short, so short-term gyro yaw is accurate |
 | What the racket means for gameplay | **Cosmetic.** Hits stay decided by `PKT_SWING` and the hit window | As now |
 | Blending | Stage 1: show the IMU pose as it is. Stage 2 (optional): a contact assist that pulls the face onto the ball around a hit | Ship the honest version first and judge it on real play |
 | Remote lost | After 250 ms with no pose, blend to the auto stroke over 200 ms | Same rule as the old plan |
@@ -1138,7 +1307,7 @@ Options considered:
 - **Snap.** On `PKT_BUTTON` from player p, rotate p's yaw offset so the current
   heading becomes 0. Skip it if the long axis is within 35° of vertical
   (|dir.z| > 0.82), where heading is ill-defined.
-  - The HUD says "point at the screen and press serve to re-centre", as in Wii
+  - (Superseded 2026-12-09: now hold serve 5 s, head pointed at the screen.) The HUD says "point at the screen and press serve to re-centre", as in Wii
     Sports Resort.
   - Any press re-centres, even one the game ignores.
 - **Leak.** While the pose has `STILL` set (the remote saw |ω| < 20 °/s for 0.5 s)
@@ -1468,7 +1637,7 @@ Next:
    - the remote's IMU ISR time;
    - the pose rate;
    - `tools/mount_cal.py` for each remote;
-   - point at the screen and press serve, then check the drawn racket.
+   - align (head pointed at the screen, hold serve 5 s; until 2026-12-09 "point at the screen and press serve"), then check the drawn racket.
 2. **Tune with real swings:**
    - `ACCEL_*_G` on the remotes;
    - `AIM_DEADBAND_DPS`, `HIT_ZONE_M`, `VOLLEY_HIT_ZONE_M`, `NET_PLAYER_M` and the

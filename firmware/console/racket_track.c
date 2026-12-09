@@ -19,12 +19,13 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 #define DEG ((float)M_PI / 180.0f)
 
 // Heading is ill-defined with the racket near vertical (|dir.z| above this, 35
-// degrees from vertical): no snap or leak there
+// degrees from vertical)
 #define VERTICAL_DZ     0.82f
-// While the remote is still, the heading leaks back toward the net with this
-// time constant
-#define LEAK_TAU_S      3.0f
-#define LEAK_MAX_GYRO   60.0f
+// (There was a heading leak: while the remote was still, the heading drifted
+// back to "pointing at the screen". A racket resting at the player's side got
+// "corrected" by up to 90 degrees, and the next swing's face was that far
+// off: the laptop emulator showed a 53 degree mean face error with it, 3.7
+// without (2026-12-09). The 5 s alignment sets the heading instead.)
 // Blend between the auto stroke and the remote
 #define BLEND_S         0.2f
 // The long axis is kept in this elevation range, as the auto stroke is
@@ -74,12 +75,34 @@ float racket_track_heading_deg(const racket_track_t *t)
     return h / DEG;
 }
 
-void racket_track_snap(racket_track_t *t)
+// A face tilted further than this from vertical has no useful heading
+#define FACE_FLAT_DEG 60.0f
+
+bool racket_track_face_deg(const racket_track_t *t, float *deg)
 {
-    float h;
-    // A turn of +yaw about z moves the heading by -yaw (heading is measured
-    // toward +x, the right)
-    if (t->have_pose && heading_of(t, &h)) t->yaw += h;
+    if (!t->have_pose) return false;
+    qvec_t n = quat_rotate(player_frame(t), RACKET_NORMAL);
+    // The face toward the net
+    if (n.y < 0) { n.x = -n.x; n.y = -n.y; }
+    if (sqrtf(n.x * n.x + n.y * n.y) < cosf(FACE_FLAT_DEG * DEG)) return false;
+    *deg = atan2f(n.x, n.y) / DEG;
+    return true;
+}
+
+align_result_t racket_track_align(racket_track_t *t)
+{
+    if (!t->have_pose || !(t->flags & POSE_BIAS_VALID) || (t->flags & POSE_IMU_DOWN)) return ALIGN_NO_POSE;
+    if (!(t->flags & POSE_STILL)) return ALIGN_MOVING;
+    quat_t q = player_frame(t);
+    qvec_t d = quat_rotate(q, RACKET_LONG);
+    if (fabsf(d.z) > sinf(ALIGN_LEVEL_DEG * DEG)) return ALIGN_NOT_LEVEL;
+    // Near level, the long axis has a well-defined heading, and the head and
+    // the handle are different ends: any heading error, even 180 degrees, is
+    // corrected. (Aligning on the strings had two identical faces to choose
+    // from, so an error over 90 degrees aligned the back face: 180 off.)
+    // A turn of +yaw about z moves a heading (measured toward +x, the right) by -yaw
+    t->yaw += atan2f(d.x, d.y);
+    return ALIGN_OK;
 }
 
 // Keep v's elevation in range by turning both vectors about the horizontal
@@ -104,13 +127,6 @@ float racket_track_update(racket_track_t *t, int p, uint32_t now_ms, float dt_s,
 {
     bool fresh = t->have_pose && (now_ms - t->pose_rx_ms) < POSE_TIMEOUT_MS;
     bool live = fresh && (t->flags & POSE_BIAS_VALID) && !(t->flags & POSE_IMU_DOWN);
-
-    // Heading leak: only while the remote is still, not in a swing
-    float h;
-    if (live && (t->flags & POSE_STILL) && !(t->flags & POSE_SWING_ACTIVE) &&
-        t->max_gyro_dps < LEAK_MAX_GYRO && heading_of(t, &h)) {
-        t->yaw += h * (dt_s / LEAK_TAU_S);
-    }
 
     float step = dt_s / BLEND_S;
     t->weight += live ? step : -step;

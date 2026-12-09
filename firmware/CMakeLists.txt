@@ -48,6 +48,7 @@ if (PICO_PLATFORM MATCHES "rp2350")
             ${CMAKE_CURRENT_LIST_DIR}/console/console.c
             ${CMAKE_CURRENT_LIST_DIR}/console/render.c
             ${CMAKE_CURRENT_LIST_DIR}/console/racket_track.c
+            ${CMAKE_CURRENT_LIST_DIR}/console/racket_stream.c
             ${CMAKE_CURRENT_LIST_DIR}/console/sound.c
             ${CMAKE_CURRENT_LIST_DIR}/console/VGA/vga16_graphics_v3.c
             ${TENNIS_GAME}/physics.c
@@ -101,6 +102,7 @@ else()
                 ${CMAKE_CURRENT_LIST_DIR}/remote/remote.c
                 ${CMAKE_CURRENT_LIST_DIR}/remote/mpu6050.c
                 ${CMAKE_CURRENT_LIST_DIR}/remote/imu_filter.c
+                ${CMAKE_CURRENT_LIST_DIR}/remote/swing_detect.c
                 )
 
         target_include_directories(${TARGET} PRIVATE

@@ -30,7 +30,12 @@ typedef struct { float x, y; } point2_t;
 static inline float facing(int p) { return p == 0 ? 1.0f : -1.0f; }
 
 #define MAX_PLAYER_X (HALF_W_DOUBLES + 2.0f)
+// The auto-player aims inside this; a wider aim lands shorter, up to
+// ANGLE_SHORTEN_M at this width and beyond
 #define MAX_AIM_X    (0.8f * HALF_W_SINGLES)
+// The widest any shot lands: a remote's swing may land out past the singles
+// sideline (HALF_W_SINGLES), and loses the point at the bounce
+#define MAX_SHOT_X   (HALF_W_DOUBLES + 1.5f)
 
 // A point d meters behind player p's baseline
 float behind_baseline(int p, float d);
@@ -50,13 +55,18 @@ point2_t serve_spot(int p);
 point2_t return_spot(int p, float serve_x);
 
 // Where player p's shot lands. speed (0..1) sets the depth; a wider aim lands
-// up to ANGLE_SHORTEN_M shorter. Always inside the singles court.
+// up to ANGLE_SHORTEN_M shorter. Always inside the baselines; across, aim_x
+// as given (out wide if it's past the singles sideline), up to MAX_SHOT_X.
 point2_t shot_landing(int p, float speed, float aim_x);
 // -1 to the player's left (gyro X positive), +1 to their right, 0 straight
 int aim_side(float aim_dps);
-// Where a swing hitting the ball at `from` aims across the court: straight from
-// the ball's x, or HIT_ANGLE_DEG to the player's left or right
-float swing_aim_x(int p, point2_t from, float speed, float aim_dps);
+// A swing's direction, degrees to the hitter's right: the twist (gyro X,
+// aim_side) plus the timing, -1 (early, at the window's edge) .. +1 (late),
+// which pulls a forehand one way and a backhand the other (game_const.h)
+float swing_angle_deg(float aim_dps, float timing, bool forehand);
+// Where a swing hitting the ball at `from` aims across the court: right_deg
+// to the player's right of straight ahead (shot_landing caps it at MAX_SHOT_X)
+float swing_aim_x(int p, point2_t from, float speed, float right_deg);
 // The flight time for a shot from `from` landing at y = ty: T, or longer if
 // T would put the ball into the net
 float net_clearing_flight_time(vec3_t from, float ty, float T);
