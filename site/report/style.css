@@ -53,6 +53,7 @@ th { color: var(--text-secondary); font-weight: 500; }
 .slide .full { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
 .slide img { max-width: 100%; max-height: 62vh; border-radius: 8px; border: 1px solid var(--grid); }
 .slide img.pixel { image-rendering: pixelated; }
+.slide table { font-size: clamp(13px, 1.35vw, 19px); }
 .slide .why { color: var(--text-secondary); }
 .slide .why b { color: var(--text-primary); }
 .slide .stats .stat b { font-size: clamp(28px, 3.4vw, 46px); }

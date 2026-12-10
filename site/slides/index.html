@@ -13,8 +13,7 @@
   <div class="cols">
     <div>
       <h1>Pico Tennis</h1>
-      <p class="lead">The game logic: what we built, and why we chose it</p>
-      <p class="why">Two Pico W racket remotes, a Pico 2 W console, VGA, Bluetooth LE.</p>
+      <p class="lead">The game logic</p>
     </div>
     <img class="pixel" src="../report/img/screen.png" alt="The game on VGA">
   </div>
@@ -28,124 +27,112 @@
 </section>
 
 <section class="slide">
-  <h2>The game moves you; you swing</h2>
+  <h2>Sending packets: remote → console</h2>
   <div class="cols even">
-    <ul>
-      <li>The receiver plans where to meet the ball, then runs there after a 150 ms reaction</li>
-      <li>Contact on the rise after the bounce, about 0.8 m high, or a volley near the net</li>
-      <li>The plan runs the game's own physics ahead, so it matches the real path exactly</li>
-    </ul>
-    <div class="why">
-      <p><b>Why:</b> a remote gives orientation, not position. Like Wii tennis, the player always reaches the ball,
-      and <b>timing is the skill</b>.</p>
-      <p><b>Why plan with the real integrator:</b> closed-form ballistics drifted from the stepped physics by
-      up to tens of cm.</p>
+    <div>
+      <p>Every message is one 20-byte BLE notification, every 7.5 ms connection interval:</p>
+      <table>
+        <tr><th>Packet</th><th>When</th><th>Carries</th></tr>
+        <tr><td><b>Pose</b></td><td>100 / s</td><td>orientation, fastest turn rate since the last pose, flags</td></tr>
+        <tr><td><b>Swing</b></td><td>at a swing's peak</td><td>peak g, strength, gyro X, ms since the peak</td></tr>
+        <tr><td><b>Button</b></td><td>press / 5 s hold</td><td>serve / align</td></tr>
+        <tr><td><b>Status</b></td><td>1 / s</td><td>uptime, reset cause, IMU state, ISR time, drops</td></tr>
+        <tr><td><b>Haptic</b></td><td>console → remote</td><td>buzz length (60 ms hit, 400 ms aligned)</td></tr>
+      </table>
+    </div>
+    <div>
+      <p>A pose, byte by byte:</p>
+      <table>
+        <tr><th>Bytes</th><th>Field</th></tr>
+        <tr><td>0–3</td><td>magic, type, player, sequence</td></tr>
+        <tr><td>4–7</td><td>remote's clock at the IMU sample (ms)</td></tr>
+        <tr><td>8–15</td><td>quaternion w, x, y, z (Q14)</td></tr>
+        <tr><td>16–17</td><td>max turn rate (deg/s)</td></tr>
+        <tr><td>18–19</td><td>flags: bias measured, still, clipped, IMU down…</td></tr>
+      </table>
     </div>
   </div>
 </section>
 
 <section class="slide">
-  <h2>A hit window in time, not distance</h2>
-  <div class="cols even">
-    <div class="stats">
-      <div class="stat"><b>±150 ms</b><span>around the planned contact (volleys ±200 ms)</span></div>
-      <div class="stat"><b>±67 ms</b><span>what the old ±1.5 m gave the fastest balls</span></div>
-    </div>
-    <div class="why">
-      <p><b>Why:</b> a distance window shrinks as the ball speeds up: ±1.5 m was ±137 ms on average but ±67 ms for
-      the fastest shots. A time window makes every ball equally fair.</p>
-    </div>
-  </div>
-</section>
-
-<section class="slide">
-  <h2>From one swing packet to a 100 Hz racket stream</h2>
+  <h2>Rendering the court, players and ball</h2>
   <div class="cols">
     <ul>
-      <li><b>Before:</b> the remote detected a swing and sent one packet, 50–250 ms after its peak</li>
-      <li><b>Now:</b> every 10 ms pose carries the turn rate and orientation</li>
+      <li>640×480 VGA, 16 colours, double-buffered, 60 fps</li>
+      <li>Perspective camera behind the near player, following them back</li>
+      <li>Court lines and a net mesh, projected each frame</li>
+      <li>Players: two shaded spheres and a ground shadow</li>
+      <li>Ball with its own shadow on the court</li>
+      <li>Racket: oval head and handle, posed from the remote</li>
+      <li>HUD: score, link state, the last hit's numbers</li>
+    </ul>
+    <img class="pixel" src="../report/img/screen.png" alt="The game on VGA">
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Making the ball look right</h2>
+  <div class="full"><img class="pixel" src="../report/img/contact_strip.png" alt="Six frames around a hit"></div>
+  <ul>
+    <li><b>The ball waits for the racket:</b> a hit decided early is played when the ball reaches it; every hit turns
+    within 0.3 m of the contact</li>
+    <li><b>Contact assist:</b> near the contact, the drawn racket follows a stroke that meets the ball</li>
+    <li><b>Strings toward the shot:</b> after a hit, the racket turns about its strings to face where the ball went</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Detecting a swing</h2>
+  <div class="cols">
+    <ul>
+      <li>The console keeps each remote's last 80 pose samples, on the game's clock</li>
+      <li>Hit window: ±150 ms around the planned contact (±200 ms for volleys)</li>
       <li>Hit = the sample nearest the contact turning ≥ 400 °/s</li>
-      <li>Power = turn rate; direction = where the strings face</li>
+      <li>Decided at the contact; extrapolated if the racket is still speeding up</li>
+      <li>Fast swings just outside the window: "early" or "late"</li>
     </ul>
     <img src="../report/img/judge_timeline.svg" alt="Turn-rate samples around a hit">
   </div>
-  <p class="why"><b>Why:</b> one late sample decided everything, and the ball turned around wherever it was when the
-  packet arrived, sometimes metres from the racket.</p>
 </section>
 
 <section class="slide">
-  <h2>Decide at the contact; the ball waits for the racket</h2>
+  <h2>Power and direction</h2>
   <div class="cols">
     <ul>
-      <li>At the contact, decide on the samples so far (extrapolated if still accelerating)</li>
-      <li>A hit decided early is held until the ball reaches the racket</li>
-      <li>More than 0.4 m past the contact: too late</li>
-    </ul>
-    <img src="../report/img/turnaround.svg" alt="Where the ball turns around across timings">
-  </div>
-  <p class="why"><b>Why:</b> waiting for a sample after the contact let the ball fly on ~1 m; the old fallback turned
-  it 1.7 m early or 2.1 m late. Now every hit turns within 0.3 m.</p>
-</section>
-
-<section class="slide">
-  <h2>Direction: an S-curve on the strings' face</h2>
-  <div class="cols">
-    <ul>
-      <li>The face turns ~10° per 10 ms of swing, so it already encodes timing</li>
-      <li>Linear 0.5 × face: 4 ms of timing per 2° of return: too twitchy</li>
-      <li>S-curve: flat near square, steeper to ±18°</li>
+      <li><b>Power</b> = turn rate at the hit, 400 → 1500 °/s: lands 7 m → 1.5 m inside the baseline, 1.4 s → 0.8 s
+      flight</li>
+      <li><b>Direction</b> = strings' face angle on an S-curve: flat near square, up to ±18°</li>
+      <li>Plus up to ±5° for early or late timing</li>
+      <li>94% of returns land in for human-like timing (emulated)</li>
     </ul>
     <img src="../report/img/face_mapping.svg" alt="Return angle against face angle, three mappings">
   </div>
 </section>
 
 <section class="slide">
-  <h2>Chosen by simulation: same 40 swings, three mappings</h2>
-  <div class="cols">
-    <img src="../report/img/timing_angle.svg" alt="Return angle against timing, three mappings">
-    <img src="../report/img/percent_in.svg" alt="Percent of returns landing in">
-  </div>
-  <p class="why"><b>Trade-off:</b> the ball follows the real strings less; players steer mostly by timing, as in real
-  tennis.</p>
-</section>
-
-<section class="slide">
-  <h2>Drawing: the racket meets the ball</h2>
-  <div class="full"><img class="pixel" src="../report/img/contact_strip.png" alt="Six frames around a hit"></div>
-  <ul>
-    <li><b>Contact assist:</b> near the contact, the drawn racket gives way to a stroke that meets the ball, as much
-    as you're swinging. Held still, the ball passes it by.</li>
-    <li><b>Strings toward the shot:</b> after a hit, the racket turns about its strings (still on the ball) to face
-    where it went.</li>
-  </ul>
-</section>
-
-<section class="slide">
-  <h2>Serve and align on the button</h2>
+  <h2>Calibrating the racket</h2>
   <div class="cols">
     <ul>
-      <li>Short press: serve (a swing no longer serves)</li>
-      <li>Hold 5 s, head at the screen: align heading</li>
+      <li><b>Accelerometer:</b> offset and scale per axis, fitted from six still poses</li>
+      <li><b>Gyro bias:</b> re-measured every still second on a table</li>
+      <li><b>Mount:</b> board axes → racket axes (handle, across, face)</li>
+      <li><b>Heading:</b> hold serve 5 s with the head at the screen</li>
       <li>2 s into the hold: power-cycle a stuck IMU</li>
     </ul>
-    <img src="../report/img/alignment.svg" alt="Why alignment uses the racket head">
+    <img src="../report/img/alignment.svg" alt="Aligning on the racket head">
   </div>
-  <p class="why"><b>Why:</b> no magnetometer, so heading starts anywhere. Aligning on the strings picked the back face
-  when the heading was over 90° off.</p>
 </section>
 
 <section class="slide">
-  <h2>How we tested: the whole system on a laptop</h2>
-  <div class="cols even">
+  <h2>Testing on a laptop: the emulator</h2>
+  <div class="cols">
     <ul>
       <li>The real filter, tracking, game and VGA code, compiled for the laptop</li>
-      <li>Scripted swings → synthetic IMU data, noise, gyro bias, link delays</li>
-      <li>Every frame and every sample, packet and judgment, replayed in a browser</li>
+      <li>Scripted swings → synthetic IMU data with noise, bias and link delays</li>
+      <li>Every frame, sample, packet and judgment, replayed in a browser</li>
+      <li>Timing sweeps and mapping comparisons, like this one</li>
     </ul>
-    <div class="why">
-      <p><b>Why:</b> on hardware, swing-logic bugs were tangled with IMU faults. The emulator reproduced each bug
-      before we fixed it, and chose the S-curve.</p>
-    </div>
+    <img src="../report/img/timing_angle.svg" alt="Return angle against timing, three mappings">
   </div>
 </section>
 
@@ -157,7 +144,6 @@
     <div class="stat"><b>4 cm</b><span>drawn racket to ball at contact</span></div>
     <div class="stat"><b>94%</b><span>returns in, human-like timing</span></div>
   </div>
-  <p class="why"><b>Next:</b> correct gyro bias while held · detect a stuck IMU on the remote · full tennis scoring.</p>
 </section>
 
 </div>
