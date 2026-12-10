@@ -12,8 +12,8 @@
   <h1>Pico Tennis</h1>
   <p class="soundbite">Swing a real racket, and the ball comes back where you aimed it: a two-player tennis game on VGA,
   played with motion-sensing Pico W remotes over Bluetooth LE.</p>
-  <p>ECE 4760/5730, Fall 2026. <span class="todo" style="display:inline-block;margin:0">TODO: team names and netIDs</span></p>
-  <p><a href="../slides/index.html">Slides: the game-logic design choices</a> ·
+  <p>ECE 4760/5730, Fall 2026. <br>Francesca Carnovale (fc398), Chi Chow (cc3252), Patrick Hsu (yh2464)</p>
+  <p><a href="../slides/index.html">Slides</a> ·
      <a href="https://github.com/kyroschow/pico-tennis">Source code</a></p>
 </header>
 
@@ -109,8 +109,7 @@ VGA driver, the DDS sound code from Lab 1, and the Bluetooth LE GATT server and 
 <h3>Patents, copyrights and trademarks</h3>
 <p>The game is our own. It is in the style of motion-controlled tennis games such as Wii Sports, but uses no code,
 art, names or assets from them. The VGA driver, IMU demo, sound code and BLE demos are the course's (Hunter Adams,
-Bruce Land), credited in each file and in Appendix E. <span class="todo" style="display:inline-block;margin:0">TODO:
-confirm nothing else to declare.</span></p>
+Bruce Land), credited in each file and in Appendix E.</p>
 
 <!-- ============================================================== -->
 <h2 id="design">3. Program and hardware design</h2>
@@ -340,16 +339,12 @@ itself, the on-screen racket meets the ball, and the system runs at 60 fps over 
 </ul>
 <p><b>Standards.</b> The remotes and console use Bluetooth LE (Bluetooth Core Specification, through BTstack and the
 CYW43439) and VGA timing (640×480 at 60 Hz).</p>
-<p><b>Intellectual property.</b> Borrowed code is credited above and in each file. <span class="todo"
-style="display:inline-block;margin:0">TODO: anything further.</span></p>
+<p><b>Intellectual property.</b> Borrowed code is credited above and in each file.</p>
 
 <!-- ============================================================== -->
 <h2 id="appendix-a">Appendix A: permissions</h2>
-<div class="todo">TODO: keep exactly one sentence from each pair (leaving either out costs 5 points).</div>
-<p>The group approves this report for inclusion on the course website.<br>
-The group does not approve this report for inclusion on the course website.</p>
-<p>The group approves the video for inclusion on the course youtube channel.<br>
-The group does not approve the video for inclusion on the course youtube channel.</p>
+<p>The group approves this report for inclusion on the course website.</p>
+<p>The group approves the video for inclusion on the course youtube channel.</p>
 
 <h2 id="appendix-b">Appendix B: code</h2>
 <p>All code is in <a href="https://github.com/kyroschow/pico-tennis">github.com/kyroschow/pico-tennis</a>. AI-written
