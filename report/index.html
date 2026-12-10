@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pico Tennis: motion-controlled tennis on two Pico W remotes and a Pico 2 W console</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="report">
+<header>
+  <h1>Pico Tennis</h1>
+  <p class="soundbite">Swing a real racket, and the ball comes back where you aimed it: a two-player tennis game on VGA,
+  played with motion-sensing Pico W remotes over Bluetooth LE.</p>
+  <p>ECE 4760/5730, Fall 2026. <span class="todo" style="display:inline-block;margin:0">TODO: team names and netIDs</span></p>
+  <p><a href="../slides/index.html">Slides: the game-logic design choices</a> ·
+     <a href="https://github.com/kyroschow/pico-tennis">Source code</a></p>
+</header>
+
+<nav>
+<ol>
+  <li><a href="#intro">Introduction</a></li>
+  <li><a href="#high-level">High-level design</a></li>
+  <li><a href="#design">Program and hardware design</a></li>
+  <li><a href="#results">Results</a></li>
+  <li><a href="#conclusions">Conclusions</a></li>
+  <li><a href="#appendix-a">Appendix A: permissions</a></li>
+  <li><a href="#appendix-b">Appendix B: code</a></li>
+  <li><a href="#appendix-c">Appendix C: schematics and parts</a></li>
+  <li><a href="#appendix-d">Appendix D: tasks</a></li>
+  <li><a href="#appendix-e">Appendix E: references</a></li>
+</ol>
+</nav>
+
+<!-- ============================================================== -->
+<h2 id="intro">1. Introduction</h2>
+<p>Each player holds a racket with a Pico W remote on it: an MPU6050 IMU, a serve button and a haptic motor. The remote
+tracks the racket's orientation at 1 kHz and streams it to the console 100 times a second over Bluetooth LE. The
+console, a Pico 2 W, runs the game and draws it on a VGA monitor at 60 frames per second, with sound from a DAC.</p>
+<p>As in Wii Sports tennis, the game moves the players; the remote is the racket. The on-screen racket follows the real
+one. Whether you hit the ball, how hard, and where it goes come from how fast the racket is turning and where its
+strings face at the moment the ball arrives. A player without a remote is played by the computer, so one person can
+play against it.</p>
+<figure>
+  <img class="pixel" src="img/screen.png" alt="The console's VGA output: a tennis court in perspective, two players and the ball">
+  <figcaption>Figure 1. The console's VGA output (640×480, 16 colours), drawn by the console's own drawing code. The
+  near player (red) is controlled by a remote; the HUD at the bottom left shows the last hit's turn rate, timing and
+  strings' angle.</figcaption>
+</figure>
+
+<!-- ============================================================== -->
+<h2 id="high-level">2. High-level design</h2>
+
+<h3>Rationale and sources</h3>
+<p>We wanted a game where the physical motion matters, not a button press. Tennis suits an IMU: a swing is a fast
+rotation that a gyroscope measures directly, and the racket's face angle at contact is what sends a real ball left or
+right. The course's demos gave us the starting points: the MPU6050 IMU demo (sampling in a PWM-wrap interrupt), the
+VGA driver, the DDS sound code from Lab 1, and the Bluetooth LE GATT server and client demos.</p>
+
+<h3>Structure</h3>
+<figure>
+  <img src="img/system.svg" alt="Block diagram: two remotes send poses over Bluetooth LE to the console, which drives VGA and a DAC">
+  <figcaption>Figure 2. System overview.</figcaption>
+</figure>
+<ul>
+  <li><b>Remote (Pico W, RP2040).</b> Core 1 reads the IMU at 1 kHz in a PWM-wrap interrupt and runs a Mahony
+  orientation filter and a swing detector. Core 0 runs Bluetooth: the remote is a GATT server and sends every message
+  as a 20-byte notification: a pose (orientation and the fastest turn rate since the last one) every 10 ms, swings,
+  button presses, and a status once a second.</li>
+  <li><b>Console (Pico 2 W, RP2350).</b> Core 0 is the Bluetooth central, connected to both remotes, and runs the
+  sound interrupt. Core 1 runs one frame every 1/60 s: it applies the remotes' input, steps the game, judges hits,
+  and draws the frame into the VGA back buffer.</li>
+  <li><b>Game (plain C, no SDK).</b> Ball physics, player movement, contact planning and hit judging live in
+  <code>firmware/game/</code>, with no Pico dependencies, so the same code runs in laptop tests and in an emulator of
+  the whole system (Section 3).</li>
+</ul>
+
+<h3>Background math</h3>
+<ul>
+  <li><b>Orientation.</b> The Mahony filter integrates the gyro as a quaternion, <code>q += ½ q ⊗ (0, ω) Δt</code>,
+  and pulls the tilt toward gravity with a proportional-integral term on the cross product of the measured and
+  predicted gravity directions. The correction is switched off when |a| is not near 1 g (during a swing). Gravity
+  says nothing about heading, so heading comes from the gyro alone and is reset by an alignment.</li>
+  <li><b>Ball flight.</b> Semi-implicit Euler at 1/60 s with gravity and a bounce coefficient. The receiver's contact
+  point is planned by running the same integrator ahead, so the prediction matches the real path exactly.</li>
+  <li><b>Clearing the net.</b> For a shot from height z<sub>0</sub> crossing the net at fraction f of its flight,
+  the shortest flight time that clears it by a margin is
+  <code>T<sub>min</sub> = √(2 (h<sub>net</sub> + margin − z<sub>0</sub> − (r − z<sub>0</sub>) f) / (g (f − f²)))</code>.</li>
+  <li><b>Return direction.</b> With the strings' face angle φ at the hit (degrees right of the net) and
+  u = clamp(φ/75°, −1, 1), the face term is <code>0.24 · 75° · (0.35 u + 0.65 u³)</code>, plus up to ±5° for
+  timing. Section 3 explains the S-curve.</li>
+</ul>
+
+<h3>Hardware and software trade-offs</h3>
+<ul>
+  <li><b>Bluetooth LE instead of WiFi.</b> We started on WiFi (UDP, the console as access point). In the lab, the
+  2.4 GHz channels were crowded and we lost packets; UDP needed resends, heartbeats and duplicate filtering, and a
+  remote sometimes joined without getting an address. BLE hops channels, acknowledges and resends every packet in
+  its link layer, and reports a lost link by itself. At a 7.5 ms connection interval, a pose waits at most 7.5 ms.</li>
+  <li><b>Pico 2 W for the console.</b> Double-buffered 640×480 VGA needs 2 × 153.6 KB, more than the RP2040 has.
+  The RP2350's 520 KB holds it, and its FPU runs the game's floating-point physics.</li>
+  <li><b>Mahony filter in software, not the MPU6050's DMP.</b> The DMP would take over the sample rate (200 Hz) and
+  the accelerometer range (±2 g), which the swing detector can't use (it needs 1 kHz and ±16 g). The Mahony update
+  costs tens of microseconds in software floating point on the RP2040, inside the 1 ms sample period.</li>
+  <li><b>Judging on the console, from a stream.</b> Instead of the remote deciding "a swing happened", it streams the
+  racket's state and the console decides, because only the console knows where the ball is (Section 3).</li>
+</ul>
+
+<h3>Patents, copyrights and trademarks</h3>
+<p>The game is our own. It is in the style of motion-controlled tennis games such as Wii Sports, but uses no code,
+art, names or assets from them. The VGA driver, IMU demo, sound code and BLE demos are the course's (Hunter Adams,
+Bruce Land), credited in each file and in Appendix E. <span class="todo" style="display:inline-block;margin:0">TODO:
+confirm nothing else to declare.</span></p>
+
+<!-- ============================================================== -->
+<h2 id="design">3. Program and hardware design</h2>
+
+<h3>The remote</h3>
+<ul>
+  <li><b>Sampling.</b> One 14-byte burst read of the MPU6050 per millisecond (accelerometer ±16 g, gyro ±2000 °/s,
+  digital low-pass off), in the PWM-wrap interrupt from the course's IMU demo. Each sample is corrected by a
+  per-board accelerometer calibration (offset and scale per axis, fitted from six still poses with
+  <code>tools/accel_cal.py</code>). Uncalibrated, one board read 1.175 g lying still.</li>
+  <li><b>Gyro bias.</b> Whenever the remote is still for a second (each gyro axis within a 4 °/s band), the mean gyro
+  becomes the bias. Lying on a table, the measured heading then drifts under 0.02 °/s.</li>
+  <li><b>Orientation.</b> The Mahony filter above, at 1 kHz. Every 10th sample becomes a pose packet: the quaternion
+  in Q14, the fastest turn rate since the last pose, and flags (bias measured, still, gyro clipped, IMU down).</li>
+  <li><b>Serve button.</b> A press shorter than 1 s serves. Holding it 5 s aligns the racket (below); 2 s into the
+  hold the IMU is power-cycled, which recovers one that has stopped answering, while the racket is held still.</li>
+  <li><b>Haptics.</b> The console writes a buzz length to the remote's GATT characteristic: 60 ms on a hit, 400 ms when
+  an alignment succeeds.</li>
+</ul>
+
+<h3>The console's link and clock</h3>
+<p>BTstack runs in the CYW43 driver's background interrupt on core 0 and copies notifications into a ring; every pose
+goes to core 1 through a queue. Pose times are on the remote's clock, so the console keeps a per-remote offset from
+the fastest delivery seen (the least-delayed packet), creeping up 1 ms per second to follow crystal drift. That puts
+every racket sample on the game's clock, typically 10–30 ms after it was measured.</p>
+
+<h3>The game</h3>
+<ul>
+  <li><b>Movement.</b> When a shot is hit, the receiver plans where to meet it (on the rise after the bounce, about
+  0.8 m high, inside their zone; or a volley, before the bounce, near the net), waits a 150 ms reaction time, and runs
+  there with limited acceleration. The hitter jogs back toward the centre. The players always reach the ball:
+  timing is the skill.</li>
+  <li><b>Shots.</b> Swing strength sets depth and pace (landing 7 m to 1.5 m inside the baseline, flight 1.4 s to
+  0.8 s), and the flight time is lengthened if needed to clear the net.</li>
+  <li><b>Scoring.</b> A ball that bounces twice, lands out or hits the net loses the point. The serve alternates
+  each point. (Full tennis scoring is not implemented.)</li>
+</ul>
+
+<h3>Hit judging: from one swing packet to a 100 Hz racket stream</h3>
+<p>This was the hardest part of the project, and it went through several designs. The slides cover each decision in
+more detail.</p>
+<ol>
+  <li><b>First design: the remote detects the swing.</b> The remote watched |a| for a swing (a peak over 2 g) and sent
+  one packet with its strength and the gyro's x-axis at the peak as the direction. The console judged it against a
+  hit window around the planned contact. The packet arrived 50–250 ms after the peak, often after the window had
+  closed. Sending at the peak and judging against a recorded history of the ball fixed the timing, but the ball then
+  turned around wherever it was when the packet arrived, sometimes metres from the racket, and a single sample decided
+  everything.</li>
+  <li><b>Current design: the console judges from the pose stream.</b> The poses (already sent for drawing the racket)
+  carry the turn rate and orientation every 10 ms. The hit is the sample nearest the planned contact, within ±150 ms,
+  at which the racket turns at least 400 °/s. Power is the turn rate then (400 to 1500 °/s); direction is where the
+  strings face then.</li>
+  <li><b>Deciding at the contact.</b> Waiting for a sample after the contact let the ball fly on about 1 m before
+  turning around. Now, when the ball reaches the contact and the newest sample is at most 50 ms old, the game decides
+  on what it has, extrapolating the turn rate and face to the contact if the racket is still accelerating.</li>
+  <li><b>The ball waits for the racket.</b> A hit decided before the ball reaches the contact is held until it does;
+  one decided when the ball is more than 0.4 m past it is late. The return always leaves from where the racket
+  meets the ball (Figure 5).</li>
+</ol>
+<figure>
+  <img src="img/judge_timeline.svg" alt="Chart: racket turn rate samples every 10 ms rising to 1100 degrees per second around the contact; the hit is the last fast sample before the contact">
+  <figcaption>Figure 3. One emulated hit. Each dot is a pose sample (every 10 ms); the hit is the last sample at
+  400 °/s or more up to the planned contact.</figcaption>
+</figure>
+
+<h3>Return direction: the S-curve</h3>
+<p>The strings turn with the swing, about 10° per 10 ms at 1000 °/s, so the face angle at the hit already says how
+early or late the swing was. Our first mapping, return angle = 0.5 × face (capped at ±20°), made direction very
+timing-sensitive: about 4 ms of timing per 2° of return, so most swings went wide. We compared three mappings in the
+emulator with the same 40 human-like swings (timing drawn from a bell curve 10 ms early ± 35 ms) and chose the
+S-curve: flat near a square face, steeper toward the sides.</p>
+<figure>
+  <img src="img/face_mapping.svg" alt="Chart: return angle against face angle for three mappings">
+  <figcaption>Figure 4a. Return angle from the strings' face. The S-curve is forgiving near square and still reaches
+  about ±18°.</figcaption>
+</figure>
+<figure>
+  <img src="img/timing_angle.svg" alt="Chart: return angle against swing timing for three mappings, emulated forehands">
+  <figcaption>Figure 4b. The same mappings against swing timing (emulated forehands, 5 ms steps). In the band where
+  most swings fall, the S-curve changes slowest.</figcaption>
+</figure>
+<figure>
+  <img src="img/percent_in.svg" alt="Bar chart: returns landing in, 73 percent old, 87 percent linear, 94 percent S-curve">
+  <figcaption>Figure 4c. Returns landing in for human-like timing, and in a 120 s emulated rally.</figcaption>
+</figure>
+<table>
+  <tr><th></th><th>Old (0.5 × face, cap 40°)</th><th>Linear (0.24 × face, cap 75°)</th><th>S-curve (chosen)</th></tr>
+  <tr><td>Timing per 2° of return, near straight</td><td>3.7 ms</td><td>7.8 ms</td><td>14.0 ms</td></tr>
+  <tr><td>Return angles reached</td><td>±21°</td><td>±19°</td><td>±17°</td></tr>
+  <tr><td>Lands in, human-like timing</td><td>73%</td><td>87%</td><td>94%</td></tr>
+  <tr><td>Rally: returns in</td><td>23 of 34</td><td>35 of 41</td><td>44 of 48</td></tr>
+</table>
+<p>The cost is that the ball follows the real strings less closely; players steer mostly by timing, as in real tennis.</p>
+
+<h3>Drawing the racket</h3>
+<ul>
+  <li><b>Tracking.</b> The on-screen racket is the remote's orientation, rotated by the board's mount on the racket
+  and by the heading correction, drawn as a spoke from the player's body (the remote gives orientation, not
+  position).</li>
+  <li><b>Contact assist.</b> Within 80 ms of a contact (fading over 150 ms), the drawn racket gives way to a scripted
+  stroke that meets the ball: fully after a hit, and before it as much as the real racket is swinging. A racket held
+  still stays the remote's, so a ball you let go passes it by.</li>
+  <li><b>Strings toward the shot.</b> Just after a hit, the drawn racket turns about the middle of its strings (which
+  stay on the ball) to face where the ball went, up to 35°.</li>
+</ul>
+<figure>
+  <img class="pixel" src="img/contact_strip.png" alt="Six frames: the racket swings into the ball, the ball leaves along the strings">
+  <figcaption>Figure 5. Six frames around an angled return (every ~33 ms). The racket meets the ball, and the strings
+  face the way it leaves.</figcaption>
+</figure>
+
+<h3>Alignment</h3>
+<p>Without a magnetometer, the remote's heading starts wherever it was at power-on and drifts slowly. Holding the
+serve button 5 s with the racket's head pointed at the screen sets that direction as "toward the net". Our first
+version aligned on the strings facing the screen, but a racket's two faces look the same, and if the heading was
+more than 90° off, it aligned the back face: everything 180° rotated. The head and the handle can't be confused.</p>
+<figure>
+  <img src="img/alignment.svg" alt="Diagram: aligning on the strings is ambiguous between two faces; aligning on the head is not">
+  <figcaption>Figure 6. Why the alignment uses the racket's head.</figcaption>
+</figure>
+
+<h3>Testing without the boards: a laptop emulator</h3>
+<p>Debugging swing logic on hardware mixed game bugs with IMU problems. So we built an emulator
+(<code>firmware/test/emu.c</code>) that compiles the real remote filter, swing detector, console tracking, game and
+VGA drawing code for the laptop, and feeds them synthetic IMU data from scripted swings (with sensor noise, gyro bias,
+and the BLE link's delays). It writes every VGA frame and a trace of every sample, packet and judgment, played back in
+a browser page with synced charts. It reproduced the bugs we saw on hardware (the ball turning around metres from the
+racket, a stuck IMU) before we fixed them, and produced every chart in this report.</p>
+
+<h3>Borrowed code</h3>
+<ul>
+  <li>VGA driver <code>vga16_graphics_v3</code> (Hunter Adams), unchanged.</li>
+  <li>MPU6050 IMU demo (Hunter Adams): the interrupt setup and I2C reads; ranges raised to ±2000 °/s and ±16 g.</li>
+  <li>DDS sound and MCP4822 code from Lab 1.</li>
+  <li>Bluetooth LE GATT server and client demos (Hunter Adams), with BTstack.</li>
+  <li>Protothreads (<code>pt_cornell_rp2040_v1_4.h</code>, Bruce Land).</li>
+  <li>The swing detector on |a| and the IMU power cycle came from our teammate's standalone hardware tests.</li>
+</ul>
+
+<h3>Things that didn't work</h3>
+<ul>
+  <li><b>WiFi.</b> Packet loss in the crowded lab band, and remotes that joined without an address (above).</li>
+  <li><b>Judging a single swing packet.</b> Too late and too coarse (above).</li>
+  <li><b>A heading "leak".</b> We let the heading drift back toward the screen whenever the remote was still. A racket
+  resting at the player's side was then "corrected" by up to 90°, and the emulator showed a 53° average error in the
+  face angle. We removed it; the 5 s alignment sets the heading instead.</li>
+  <li><b>Aligning on the strings</b> (above).</li>
+  <li><b>A loose IMU connection.</b> One remote's MPU6050 intermittently stopped answering or returned garbage
+  (14.6 g, 1816 °/s), which read as swings. The status packet reports the IMU state, and the 5 s hold power-cycles it.</li>
+</ul>
+
+<h3>AI use</h3>
+<div class="todo">TODO: review and expand in your own words. This section must be a "thorough discussion of AI use".</div>
+<p>Much of the code was written with Claude Code (Anthropic), working in our repository from our requests and
+decisions. Every AI-written region is marked with <code>BEGIN/END AI-GENERATED CODE</code> banners, and each file's
+header records what was AI-written, when, and what was copied from the course demos.</p>
+<ul>
+  <li><b>What it did:</b> ported the game from an earlier TypeScript prototype to C; wrote the Bluetooth link, the
+  Mahony filter, racket tracking, the racket-stream judge and the laptop emulator and its pages; analysed our console
+  logs during play; and ran the emulator comparisons that chose the S-curve.</li>
+  <li><b>What we decided:</b> the game design (Wii-style movement, timing as the skill), switching to Bluetooth LE,
+  judging from the pose stream, aligning on the racket head, and which mapping to keep, from the simulations and from
+  playing it.</li>
+  <li><b>How we checked it:</b> laptop tests of the game (about 29,000 checks), the filter and the tracking; the
+  emulator; and play on the hardware, with the console's logs.</li>
+  <li><b>Where it went wrong:</b> it first set the IMU's mount axes from a misreading of our description (we corrected
+  it with a drawing), and the heading leak and the strings-based alignment above were its designs that failed in play.</li>
+</ul>
+
+<!-- ============================================================== -->
+<h2 id="results">4. Results</h2>
+<div class="stats">
+  <div class="stat"><b>60 fps</b><span>console frame rate; slowest frame 7–9 ms of 16.7, 0 overruns</span></div>
+  <div class="stat"><b>~101/s</b><span>packets per remote (100 poses + status), 0 dropped</span></div>
+  <div class="stat"><b>4 cm</b><span>drawn racket to ball at contact (emulated, mean; 5 cm max)</span></div>
+  <div class="stat"><b>94%</b><span>returns landing in, human-like timing (emulated)</span></div>
+</div>
+
+<h3>Speed and timing</h3>
+<ul>
+  <li><b>Console:</b> 59–60 fps with both cores busy; the slowest frame (game step and drawing) 7–9 ms against a
+  16.7 ms budget, and no overruns, in the logs while playing.</li>
+  <li><b>Link:</b> 100–103 packets per second per remote at a 7.5 ms connection interval, with no sequence gaps or
+  dropped poses over a 20-minute session, RSSI −53 to −72 dBm across the room.</li>
+  <li><b>Remote:</b> the IMU interrupt (I2C read, filter, swing detector) took up to 0.8–0.9 ms of each 1 ms period,
+  more than our estimate (0.45 ms). It fits, but with little margin.</li>
+  <li><b>Latency:</b> a racket sample reaches the game 10–30 ms after it is measured, and the screen 1–2 frames later.</li>
+</ul>
+
+<h3>Accuracy</h3>
+<figure>
+  <img src="img/turnaround.svg" alt="Scatter chart: across swing timings from 140 ms early to 100 ms late, every hit turned the ball around within 0.3 m of the contact">
+  <figcaption>Figure 7. Where the ball turned around, across swing timings (emulated). Every hit turned it within
+  0.3 m of the planned contact, before the 0.4 m limit; earlier designs turned it up to 2 m away.</figcaption>
+</figure>
+<ul>
+  <li><b>Contact.</b> The drawn racket is within 4–5 cm of the ball when it turns around (emulated rallies), and the
+  ball leaves along the drawn strings.</li>
+  <li><b>Heading drift.</b> Lying still on a table, under 0.02 °/s after the gyro bias is measured (logged on
+  hardware).</li>
+  <li><b>Real play.</b> In a five-minute session, 25 of 29 judged swings were hits. The real strings' angle at the hit
+  was spread much wider than in our simulations (43° on average), so the S-curve's forgiveness mattered; it halved
+  the average return angle for those same swings (15.5° to 7.5°).</li>
+</ul>
+
+<h3>Safety and usability</h3>
+<ul>
+  <li>The remotes are wireless; players need space to swing, and a wrist strap is advised.</li>
+  <li>The haptic buzz confirms hits and alignment without looking at the screen.</li>
+  <li>The HUD shows each hit's turn rate, timing and face angle, and the result of an alignment, so players learn
+  what the game measured.</li>
+  <li>A player without a remote is played by the computer, so the game works for one or two people.</li>
+</ul>
+
+<!-- ============================================================== -->
+<h2 id="conclusions">5. Conclusions</h2>
+<p>The game meets its goal: swings with a real racket return the ball with power and direction from the swing
+itself, the on-screen racket meets the ball, and the system runs at 60 fps over a reliable Bluetooth link.
+<span class="todo" style="display:inline-block;margin:0">TODO: compare with your proposal's goals.</span></p>
+<p>What we would do next:</p>
+<ul>
+  <li>Correct the gyro bias while the racket is held, not only when it rests, so heading drifts less in long rallies.</li>
+  <li>Detect a stuck IMU on the remote and stop its poses before they read as swings.</li>
+  <li>Full tennis scoring (games and sets).</li>
+  <li>Tune the hit thresholds with more players.</li>
+</ul>
+<p><b>Standards.</b> The remotes and console use Bluetooth LE (Bluetooth Core Specification, through BTstack and the
+CYW43439) and VGA timing (640×480 at 60 Hz).</p>
+<p><b>Intellectual property.</b> Borrowed code is credited above and in each file. <span class="todo"
+style="display:inline-block;margin:0">TODO: anything further.</span></p>
+
+<!-- ============================================================== -->
+<h2 id="appendix-a">Appendix A: permissions</h2>
+<div class="todo">TODO: keep exactly one sentence from each pair (leaving either out costs 5 points).</div>
+<p>The group approves this report for inclusion on the course website.<br>
+The group does not approve this report for inclusion on the course website.</p>
+<p>The group approves the video for inclusion on the course youtube channel.<br>
+The group does not approve the video for inclusion on the course youtube channel.</p>
+
+<h2 id="appendix-b">Appendix B: code</h2>
+<p>All code is in <a href="https://github.com/kyroschow/pico-tennis">github.com/kyroschow/pico-tennis</a>. AI-written
+code is marked with <code>BEGIN/END AI-GENERATED CODE</code> banners.</p>
+<table>
+  <tr><th>Path</th><th>What it is</th></tr>
+  <tr><td><code>firmware/remote/</code></td><td>Remote: IMU interrupt, Mahony filter (<code>imu_filter.c</code>), swing
+  detector, accelerometer calibration, serve button, Bluetooth peripheral</td></tr>
+  <tr><td><code>firmware/console/</code></td><td>Console: Bluetooth central, game loop, racket tracking, sample clock,
+  VGA drawing (<code>render.c</code>), sound</td></tr>
+  <tr><td><code>firmware/game/</code></td><td>The game, plain C: physics, movement and contact planning, the hit
+  judge (<code>sim.c</code>), strokes</td></tr>
+  <tr><td><code>firmware/common/</code></td><td>The 20-byte packet, GATT database, Bluetooth settings</td></tr>
+  <tr><td><code>firmware/test/</code></td><td>Laptop tests and the emulator (<code>emu.c</code>)</td></tr>
+  <tr><td><code>tools/</code></td><td>Accelerometer calibration, emulator pages, these figures</td></tr>
+  <tr><td><code>web/</code></td><td>IMU dashboard: plots a remote's accelerometer and gyro live over USB</td></tr>
+</table>
+<div class="todo">TODO: the course asks for commented program listings in an appendix: link the files above, or paste
+the key ones (sim.c's judge, imu_filter.c) here.</div>
+
+<h2 id="appendix-c">Appendix C: schematics and parts</h2>
+<div class="todo">TODO: schematics of the remote (Pico W, MPU6050, button, haptic driver, battery) and the console
+(VGA resistor network, MCP4822 DAC, audio jack).</div>
+<h3>Pins</h3>
+<table>
+  <tr><th>Console (Pico 2 W)</th><th>GPIO</th></tr>
+  <tr><td>VGA Hsync / Vsync</td><td>16 / 17</td></tr>
+  <tr><td>VGA green low (470 Ω) / green high (330 Ω) / blue (330 Ω) / red (330 Ω)</td><td>18 / 19 / 20 / 21</td></tr>
+  <tr><td>MCP4822 DAC CS / SCK / SDI (SPI0)</td><td>5 / 6 / 7</td></tr>
+  <tr><th>Remote (Pico W)</th><th>GPIO</th></tr>
+  <tr><td>MPU6050 SDA / SCL (I2C0, 400 kHz)</td><td>8 / 9</td></tr>
+  <tr><td>MPU6050 supply (so it can be power-cycled)</td><td>10</td></tr>
+  <tr><td>Serve button to ground (internal pull-up)</td><td>15</td></tr>
+  <tr><td>Haptic motor driver (transistor) input</td><td>14</td></tr>
+</table>
+<div class="todo">TODO: parts list with costs (Pico 2 W, 2× Pico W, 2× MPU6050 breakout, buttons, haptic motors and
+drivers, rackets and mounts, batteries, VGA connector and resistors, MCP4822).</div>
+
+<h2 id="appendix-d">Appendix D: tasks</h2>
+<div class="todo">TODO: each member's tasks.</div>
+
+<h2 id="appendix-e">Appendix E: references</h2>
+<ul>
+  <li>Course website and demos: <a href="https://ece4760.github.io/">ece4760.github.io</a>;
+    <a href="https://github.com/vha3/Hunter-Adams-RP2040-Demos">Hunter Adams' RP2040 demos</a>
+    (MPU6050 IMU, VGA, Bluetooth GATT server and client).</li>
+  <li>Bluetooth LE on the Pico W: <a href="https://vanhunteradams.com/Pico/BLE/GATT_Server.html">GATT server</a>,
+    <a href="https://vanhunteradams.com/Pico/BLE/GATT_Client.html">GATT client</a> (Hunter Adams); BTstack.</li>
+  <li>R. Mahony, T. Hamel, J.-M. Pflimlin, "Nonlinear Complementary Filters on the Special Orthogonal Group",
+    IEEE Transactions on Automatic Control, 2008.</li>
+  <li>InvenSense MPU-6000/MPU-6050 product specification and register map.</li>
+  <li>Raspberry Pi RP2040 and RP2350 datasheets; Pico SDK.</li>
+  <li>Microchip MCP4822 datasheet.</li>
+</ul>
+</main>
+</body>
+</html>
