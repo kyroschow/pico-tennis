@@ -179,29 +179,30 @@ more detail.</p>
 <h3>Return direction: the S-curve</h3>
 <p>The strings turn with the swing, about 10° per 10 ms at 1000 °/s, so the face angle at the hit already says how
 early or late the swing was. Our first mapping, return angle = 0.5 × face (capped at ±20°), made direction very
-timing-sensitive: about 4 ms of timing per 2° of return, so most swings went wide. We compared three mappings in the
-emulator with the same 40 human-like swings (timing drawn from a bell curve 10 ms early ± 35 ms) and chose the
-S-curve: flat near a square face, steeper toward the sides.</p>
+timing-sensitive: about 4 ms of timing per 2° of return, so most swings went wide (73% landed in). We compared a
+gentler linear mapping with an S-curve of the same range in the emulator, with the same 40 human-like swings (timing
+drawn from a bell curve 10 ms early ± 35 ms), and chose the S-curve: flat near a square face, steeper toward the
+sides.</p>
 <figure>
-  <img src="img/face_mapping.svg" alt="Chart: return angle against face angle for three mappings">
+  <img src="img/face_mapping.svg" alt="Chart: return angle against face angle, linear and S-curve">
   <figcaption>Figure 4a. Return angle from the strings' face. The S-curve is forgiving near square and still reaches
   about ±18°.</figcaption>
 </figure>
 <figure>
-  <img src="img/timing_angle.svg" alt="Chart: return angle against swing timing for three mappings, emulated forehands">
-  <figcaption>Figure 4b. The same mappings against swing timing (emulated forehands, 5 ms steps). In the band where
+  <img src="img/timing_angle.svg" alt="Chart: return angle against swing timing, linear and S-curve, emulated forehands">
+  <figcaption>Figure 4b. Both mappings against swing timing (emulated forehands, 5 ms steps). In the band where
   most swings fall, the S-curve changes slowest.</figcaption>
 </figure>
 <figure>
-  <img src="img/percent_in.svg" alt="Bar chart: returns landing in, 73 percent old, 87 percent linear, 94 percent S-curve">
+  <img src="img/percent_in.svg" alt="Bar chart: returns landing in, 87 percent linear, 94 percent S-curve">
   <figcaption>Figure 4c. Returns landing in for human-like timing, and in a 120 s emulated rally.</figcaption>
 </figure>
 <table>
-  <tr><th></th><th>Old (0.5 × face, cap 40°)</th><th>Linear (0.24 × face, cap 75°)</th><th>S-curve (chosen)</th></tr>
-  <tr><td>Timing per 2° of return, near straight</td><td>3.7 ms</td><td>7.8 ms</td><td>14.0 ms</td></tr>
-  <tr><td>Return angles reached</td><td>±21°</td><td>±19°</td><td>±17°</td></tr>
-  <tr><td>Lands in, human-like timing</td><td>73%</td><td>87%</td><td>94%</td></tr>
-  <tr><td>Rally: returns in</td><td>23 of 34</td><td>35 of 41</td><td>44 of 48</td></tr>
+  <tr><th></th><th>Linear (0.24 × face, cap 75°)</th><th>S-curve (chosen)</th></tr>
+  <tr><td>Timing per 2° of return, near straight</td><td>7.8 ms</td><td>14.0 ms</td></tr>
+  <tr><td>Return angles reached</td><td>±19°</td><td>±17°</td></tr>
+  <tr><td>Lands in, human-like timing</td><td>87%</td><td>94%</td></tr>
+  <tr><td>Rally: returns in</td><td>35 of 41</td><td>44 of 48</td></tr>
 </table>
 <p>The cost is that the ball follows the real strings less closely; players steer mostly by timing, as in real tennis.</p>
 

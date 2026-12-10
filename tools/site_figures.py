@@ -106,9 +106,8 @@ class Chart:
 
 
 MAPPINGS = [  # label, map run, rally run, gain, cap, curve k, series
-    ("Old: 0.5 × face, cap 40°", "angle_map_g05", "play_current", 0.5, 40, 1.0, "1"),
-    ("Linear: 0.24 × face, cap 75°", "angle_map_g024", "play_linear", 0.24, 75, 1.0, "2"),
-    ("S-curve (chosen)", "angle_map_default", "play_default", 0.24, 75, 0.35, "3"),
+    ("Linear: 0.24 × face, cap 75°", "angle_map_g024", "play_linear", 0.24, 75, 1.0, "1"),
+    ("S-curve (chosen)", "angle_map_default", "play_default", 0.24, 75, 0.35, "2"),
 ]
 
 
@@ -124,7 +123,7 @@ def fig_face_mapping():
     for label, _, _, g, cap, k, s in MAPPINGS:
         c.line([(f, face_term(f, g, cap, k)) for f in range(-90, 91)], f"s{s}")   # ends meet: the legend names them
     c.legend([(f"s{m[6]}", m[0]) for m in MAPPINGS])
-    c.save("face_mapping.svg", "Return angle from the strings' face, three mappings")
+    c.save("face_mapping.svg", "Return angle from the strings' face: linear and S-curve")
 
 
 def fig_timing_angle():
@@ -138,8 +137,8 @@ def fig_timing_angle():
     for label, mdir, _, _, _, _, s in MAPPINGS:
         curve, _ = map_metrics(os.path.join(EMU, mdir))
         c.line([(p["t"], p["angle"]) for p in curve["F"]], f"s{s}", label.split(":")[0].split(" (")[0])
-    c.legend([(f"s{m[6]}", m[0]) for m in MAPPINGS], x=c.R - 200, y=c.B - 52)
-    c.save("timing_angle.svg", "Return angle against swing timing, emulated forehands")
+    c.legend([(f"s{m[6]}", m[0]) for m in MAPPINGS], x=c.R - 200, y=c.B - 34)
+    c.save("timing_angle.svg", "Return angle against swing timing, emulated forehands: linear and S-curve")
 
 
 def fig_percent_in():
@@ -148,7 +147,7 @@ def fig_percent_in():
         _, m = map_metrics(os.path.join(EMU, mdir))
         p = play_metrics(os.path.join(EMU, pdir))
         vals.append((label, s, m["p_in"] * 100, p))
-    w, h, L, R = 640, 200, 190, 560
+    w, h, L, R = 640, 24 + 52 * len(vals) + 8, 230, 560
     parts = [f'<rect class="bg" width="{w}" height="{h}" rx="8"/>']
     for i, (label, s, pin, p) in enumerate(vals):
         y = 24 + i * 52
