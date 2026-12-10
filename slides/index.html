@@ -103,9 +103,8 @@
       flight</li>
       <li><b>Direction</b> = strings' face angle on an S-curve: flat near square, up to ±18°</li>
       <li>Plus up to ±5° for early or late timing</li>
-      <li>94% of returns land in for human-like timing (emulated)</li>
     </ul>
-    <img src="../report/img/face_mapping.svg" alt="Return angle against face angle, three mappings">
+    <img src="../report/img/face_mapping.svg" alt="Return angle against face angle: linear and S-curve">
   </div>
 </section>
 
@@ -113,9 +112,8 @@
   <h2>Calibrating the racket</h2>
   <div class="cols">
     <ul>
-      <li><b>Accelerometer:</b> offset and scale per axis, fitted from six still poses</li>
       <li><b>Gyro bias:</b> re-measured every still second on a table</li>
-      <li><b>Mount:</b> board axes → racket axes (handle, across, face)</li>
+      <li><b>Mount:</b> fixed IMU position on both rackets</li>
       <li><b>Heading:</b> hold serve 5 s with the head at the screen</li>
       <li>2 s into the hold: power-cycle a stuck IMU</li>
     </ul>
@@ -124,15 +122,15 @@
 </section>
 
 <section class="slide">
-  <h2>Testing on a laptop: the emulator</h2>
+  <h2>Testing on the emulator</h2>
   <div class="cols">
     <ul>
-      <li>The real filter, tracking, game and VGA code, compiled for the laptop</li>
+      <li>The filter, tracking, game and VGA code, compiled for the laptop</li>
       <li>Scripted swings → synthetic IMU data with noise, bias and link delays</li>
-      <li>Every frame, sample, packet and judgment, replayed in a browser</li>
-      <li>Timing sweeps and mapping comparisons, like this one</li>
+      <li>Replay every frame, sample, packet and judgment in a browser</li>
+      <li>Timing sweeps and mapping comparisons</li>
     </ul>
-    <img src="../report/img/timing_angle.svg" alt="Return angle against timing, three mappings">
+    <img src="../report/img/timing_angle.svg" alt="Return angle against timing: linear and S-curve">
   </div>
 </section>
 
