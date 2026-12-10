@@ -303,6 +303,9 @@ Each run's `trace.json` names its columns (the `*_COLS` lists in `emu.c`), and
 the page tools read them by name through `tools/emu_common.py` (with the
 shared colours). Traces from before the names were added need a fresh run.
 
+The report and slides (`site/`, published to GitHub Pages from the `gh-pages`
+branch) take their charts and screens from these runs: `python3 tools/site_figures.py`.
+
 ## First things to tune
 
 Returns are judged from the racket stream (`game/game_const.h`, "The racket
