@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 360" role="img" aria-label="Aligning the racket"><title>Aligning the racket: head pointed at the screen</title><style>
+.bg{fill:#ffffff}.grid{stroke:#e6e6e6}.axis{stroke:#c9c9c9}.t1{fill:#191919}.t2{fill:#666666}
+.s1{stroke:#257de0}.s2{stroke:#f47230}.s3{stroke:#00b894}.f1{fill:#257de0}.f2{fill:#f47230}.f3{fill:#00b894}
+.band{fill:rgba(37,125,224,0.10)}.warn{fill:rgba(236,70,71,0.08)}.ring{stroke:#ffffff}
+.box{fill:#f6f6f6;stroke:#c9c9c9}
+@media (prefers-color-scheme: dark){.bg{fill:#191919}.grid{stroke:#2a2a2a}.axis{stroke:#444444}.t1{fill:#efefef}
+.t2{fill:#9c9c9c}.s1{stroke:#338ced}.s2{stroke:#e76624}.s3{stroke:#00a888}.f1{fill:#338ced}.f2{fill:#e76624}
+.f3{fill:#00a888}.band{fill:rgba(51,140,237,0.16)}.warn{fill:rgba(235,98,99,0.12)}.ring{stroke:#191919}
+.box{fill:#111111;stroke:#444444}}
+text{font-family:-apple-system,system-ui,'Segoe UI',sans-serif;font-size:13px}
+.small{font-size:11px}.big{font-size:15px;font-weight:600}
+</style><rect class="bg" width="460" height="360" rx="8"/><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f1"/></marker></defs><text class="t1 big" x="24" y="34">Align: head pointed at the screen</text><text class="t2" x="24" y="56">seen from above · hold serve 5 s, still</text><rect class="box" x="130" y="76" width="200" height="16" rx="3" stroke-width="1"/><text class="t2 small" x="230" y="88" text-anchor="middle">screen</text><line class="axis" x1="230" y1="290" x2="230" y2="207" stroke-width="7" stroke-linecap="round"/><ellipse cx="230" cy="165" rx="27" ry="42" class="box" stroke-width="2"/><line class="s1" x1="280" y1="283" x2="280" y2="115" stroke-width="2" marker-end="url(#ah)"/><text class="t1 small" x="290" y="205">handle → head</text><text class="t1 small" x="290" y="221">= "toward the net"</text><text class="t2" x="24" y="330">Within 45° of level; a buzz confirms it.</text></svg>
