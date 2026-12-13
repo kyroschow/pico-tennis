@@ -10,7 +10,7 @@
 <main class="report">
 <header>
   <h1>Pico Tennis</h1>
-  <p class="soundbite">Swing a real racket, and the ball comes back where you aimed it: a two-player, split-screen
+  <p class="soundbite">Swing the racket handle, and the ball comes back where you aimed it: a two-player, split-screen
   tennis game on VGA, played with motion-sensing Pico W remotes over Bluetooth LE.</p>
   <p>ECE 4760/5730, Fall 2026. <br>Francesca Carnovale (fc398), Chi Chow (cc3252), Patrick Hsu (yh2464)</p>
 </header>
@@ -141,8 +141,8 @@ and schematics are in Appendix C.</p>
 <ul>
   <li><b>Remote</b> (×2): a Pico W, an MPU6050 breakout on I2C0 (GP8 SDA, GP9 SCL, 400 kHz), a serve button to
   ground on GP15 (internal pull-up). The MPU6050 is powered
-  from GP10 rather than 3V3, so the firmware can power-cycle an IMU that stops answering. The board is fixed to the
-  racket's handle; battery powered. We planned a vibration motor for haptic feedback, but the part we bought
+  from GP10 rather than 3V3, so the firmware can power-cycle an IMU that stops answering. The Pico, the IMU breakout and the
+  button are held on a 3D-printed racket handle with double-sided tape; battery powered. We planned a vibration motor for haptic feedback, but the part we bought
   (Adafruit 1201, Digi-Key 1528-1177-ND) was the wrong component, so no motor is fitted (Section 3.9).</li>
   <li><b>Console</b>: a Pico 2 W driving a VGA connector through the course's resistor network (GP16 HSYNC, GP17
   VSYNC, GP18–21 green low, green high, blue, red) and an MCP4822 DAC on SPI0 (GP5 CS, GP6 SCK, GP7 SDI), channel B
@@ -339,7 +339,7 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
   and the heading alignment, as a spoke from the player's body (the remote gives orientation, not position).
     <ul>
       <li><b>Contact assist.</b> Within 80 ms of a contact (fading over 150 ms), the drawn racket gives way to a
-      scripted stroke that meets the ball: fully after a hit, and before it as much as the real racket is swinging. A
+      scripted stroke that meets the ball: fully after a hit, and before it as much as the player's handle is swinging. A
       racket held still stays the remote's, so a ball you let go passes it by.</li>
       <li><b>Strings toward the shot.</b> Just after a hit, the drawn racket turns about the middle of its strings
       (which stay on the ball) to face where the ball went, up to 35° (Figure 10).</li>
@@ -501,15 +501,17 @@ what came from the course demos or our labs (see Appendix B).</p>
   <tr><td>Tennis scoring</td><td>Partly: points and alternating serve, no games or sets</td></tr>
   <tr><td>Sounds: hit, bounce, crowd; net "boing"</td><td>Done</td></tr>
   <tr><td>Haptic feedback (reach goal)</td><td>Not fitted: we bought the wrong motor; the firmware sends the buzz</td></tr>
-  <tr><td>3D-printed handle</td><td><span class="todo" style="display:inline-block;margin:0">TODO: what the remotes
-    were mounted on</span></td></tr>
+  <tr><td>3D-printed handle</td><td>Done: the board, IMU and button are held on it with
+    double-sided tape</td></tr>
   <tr><td>About $30 of hardware</td><td>See the parts list (Appendix C)</td></tr>
 </table>
 
 <h3>Safety</h3>
 <ul>
-  <li>Players swing real rackets, so they need space around them; we advise a wrist strap and keeping other people
+  <li>Players swing the handles hard, so they need space around them; we advise a wrist strap and keeping other people
   out of the swing.</li>
+  <li>The parts are held on with double-sided tape, so they should be pressed down and checked before playing; a board
+  that comes loose in a swing could hit someone, and one that shifts changes the mount the game assumes.</li>
   <li>The remotes are wireless and battery powered at low voltage, with no mains wiring.</li>
 </ul>
 
@@ -525,7 +527,7 @@ what came from the course demos or our labs (see Appendix B).</p>
 
 <!-- ============================================================== -->
 <h2 id="conclusions">5. Conclusions</h2>
-<p>The game meets the proposal's core goals: swings with a real racket return the ball with power and direction from
+<p>The game meets the proposal's core goals: swings of the racket handle return the ball with power and direction from
 the swing itself, the on-screen racket meets the ball, both players see the court from their own end, and the system
 runs at 60 fps over a reliable Bluetooth link with sound effects. Haptic feedback, our reach goal, is in the
 firmware but not on the remotes: we bought the wrong motor. Two things went differently from the
@@ -536,6 +538,8 @@ plan, both for the better: Bluetooth LE replaced WiFi, and judging moved from th
   <li>Detect a stuck IMU on the remote and stop its poses before they read as swings.</li>
   <li>Fit the right vibration motor (with a transistor driver on GP14), so the haptic buzz the firmware already
   sends is felt.</li>
+  <li>A printed enclosure or clips on the handle in place of double-sided tape, so the board can't shift or come
+  loose.</li>
   <li>Full tennis scoring (games and sets).</li>
   <li>Tune the hit thresholds with more players.</li>
   <li>Give the remote's interrupt more margin, for example by moving the filter out of the interrupt.</li>
@@ -597,7 +601,8 @@ proposal's estimates.</div>
   <tr><td>MCP4822 DAC</td><td>1</td><td>$4.50</td><td>lab</td></tr>
   <tr><td>3.5 mm audio jack</td><td>1</td><td>$1.07</td><td>lab</td></tr>
   <tr><td>VGA connector and resistors</td><td>1</td><td>$0.50</td><td>lab</td></tr>
-  <tr><td>Rackets and mounts</td><td>2</td><td>TODO</td><td></td></tr>
+  <tr><td>3D-printed racket handle</td><td>2</td><td>TODO</td><td>parts held on with double-sided tape</td></tr>
+  <tr><td>Double-sided tape</td><td>–</td><td>–</td><td></td></tr>
   <tr><td>Wire, headers</td><td>–</td><td>–</td><td>lab</td></tr>
 </table>
 
