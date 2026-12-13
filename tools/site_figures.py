@@ -129,25 +129,24 @@ class Chart:
         print("site_figures:", name)
 
 
-MAPPINGS = [  # label, map run, rally run, gain, cap, curve k, series
-    ("Linear: 0.24 × face, cap 75°", "angle_map_g024", "play_linear", 0.24, 75, 1.0, "1"),
-    ("S-curve (chosen)", "angle_map_default", "play_default", 0.24, 75, 0.35, "2"),
-]
-
-
 def face_term(face, gain, cap, k):
     u = max(-cap, min(cap, face)) / cap
     return gain * cap * (k * u + (1 - k) * u ** 3)
 
 
 def fig_face_mapping():
+    gc = defines("game/game_const.h")
+    g, cap, k = gc["FACE_AIM_GAIN"], gc["FACE_MAX_DEG"], gc["FACE_CURVE_K"]
     c = Chart(640, 340, (-90, 90), (-24, 24), right=24)
     c.axes(range(-90, 91, 30), range(-20, 21, 10), "Strings' face at the hit (deg right of the net)",
            "Return angle (deg)", yfmt=lambda v: f"{v:+d}" if v else "0")
-    for label, _, _, g, cap, k, s in MAPPINGS:
-        c.line([(f, face_term(f, g, cap, k)) for f in range(-90, 91)], f"s{s}")   # ends meet: the legend names them
-    c.legend([(f"s{m[6]}", m[0]) for m in MAPPINGS])
-    c.save("face_mapping.svg", "Return angle from the strings' face: linear and S-curve")
+    c.line([(f, face_term(f, g, cap, k)) for f in range(-90, 91)], "s1")
+    top = face_term(cap, g, cap, k)
+    c.add(f'<text class="t2 small" x="{c.X(cap) - 6:.1f}" y="{c.Y(top) - 10:.1f}" text-anchor="end">'
+          f'±{top:.1f}° at ±{cap:.0f}° (face capped)</text>')
+    c.add(f'<text class="t2 small" x="{c.X(-84):.1f}" y="{c.Y(12):.1f}">flat near a square face (0°): small timing</text>')
+    c.add(f'<text class="t2 small" x="{c.X(-84):.1f}" y="{c.Y(12) + 15:.1f}">errors still go in; steeper toward the sides</text>')
+    c.save("face_mapping.svg", "Return angle from the strings' face: the S-curve the game uses")
 
 
 def fig_judge_timeline():
