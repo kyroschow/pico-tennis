@@ -30,27 +30,42 @@ code of the original console (draw_court(), draw_net(), draw_ball()).
 
 #define SCREEN_W  640
 #define SCREEN_H  480
-#define SCREEN_CX 320
 #define SCREEN_CY 240
 
-// Camera: behind the near player, tilted down. FOCAL is in pixels.
+// Split screen: each player sees the court from behind themselves, player 1
+// on the left half and player 2 on the right, so neither has the better view.
+// 0: one full-width view from behind player 1.
+#ifndef SPLIT_VIEW
+#define SPLIT_VIEW 1
+#endif
+
+// A camera behind its player, tilted down; FOCAL in pixels. The full-width
+// view's 30 degrees centers the court on the 480 rows. A half-width view is
+// portrait (320 x 480): higher and steeper, like a broadcast camera, so the
+// singles court fits its width from the near baseline to the far player.
+#if SPLIT_VIEW
+#define CAM_Y            (-2.4f)
+#define CAM_Z            10.8f
+#define CAM_TILT_DEG     46.0f
+#define FOCAL            330.0f
+#else
 #define CAM_Y            (-6.0f)
 #define CAM_Z            7.0f
-// 30 degrees (the web view used 35) centers the court on the 480 rows: at 35
-// it sat high, with the far baseline under the score box and the bottom
-// ~110 rows empty
 #define CAM_TILT_DEG     30.0f
 #define FOCAL            500.0f
-// If the near player backs up past about -1.2 m, the camera follows, keeping
+#endif
+// If the near player backs up past the baseline, the camera follows, keeping
 // this far behind them (with MAX_BACK_M at 0.5 m it stays put)
-#define CAM_FOLLOW_M     4.8f
+#define CAM_FOLLOW_M     (0.5f - CAM_Y)
 #define CAM_FOLLOW_TAU_S 0.35f
 // Height kept in view above the far player's feet: head and a raised racket
 #define FAR_HEAD_M       2.1f
 // The racket changes sides (forehand/backhand) with this time constant
 #define GRIP_SIDE_TAU_S  0.1f
-// The ball is drawn larger than life so it's visible at the far baseline
+// The ball is drawn larger than life so it's visible at the far baseline,
+// and never smaller than this many pixels across its radius
 #define BALL_DRAW_R_M    0.12f
+#define BALL_MIN_R_PX    2.0f
 // Net mesh strand spacing. The far half of the court is only ~55 rows tall,
 // so closer strands blur into a solid band.
 #define NET_STRAND_M     1.0f
@@ -70,9 +85,22 @@ static const char PLAYER_HILIGHT[2]  = { PINK, YELLOW };
 #define SHADOW_COLOR   BLACK
 #define BALL_COLOR     YELLOW
 
-// Camera state, smoothed between frames
-static float cam_y = CAM_Y, cam_tilt = CAM_TILT_DEG;
-static float cam_cos, cam_sin;
+// A view: a camera behind one player, and the screen columns it draws into.
+// Player 2's camera looks down the court the other way: its view turns the
+// court 180 degrees about its centre (x -> -x, y -> COURT_L - y), and then
+// it's the same camera as player 1's.
+typedef struct {
+    int   x0, w;               // screen columns [x0, x0 + w)
+    bool  flip;                // player 2's view
+    float cam_y, cam_tilt;     // smoothed between frames, in the view's own court frame
+    float cos, sin;
+} view_t;
+#define N_VIEWS (SPLIT_VIEW ? 2 : 1)
+static view_t views[2] = {
+    { 0, SPLIT_VIEW ? SCREEN_W / 2 : SCREEN_W, false, CAM_Y, CAM_TILT_DEG, 0, 0 },
+    { SCREEN_W / 2, SCREEN_W / 2, true, CAM_Y, CAM_TILT_DEG, 0, 0 },
+};
+static const view_t *V = &views[0];   // the view being drawn
 static float vfov_half_deg;
 // Per player: racket side (+1 forehand .. -1 backhand, sliding between), and
 // the last planned contact as stroke angles, kept for the follow-through
@@ -106,29 +134,44 @@ typedef struct { float x, y; } spt_t;   // screen point (pixels, floats for sub-
 void render_init(void)
 {
     vfov_half_deg = atanf((SCREEN_H / 2) / FOCAL) / DEG;
+    for (int i = 0; i < 2; i++) {
+        views[i].cos = cosf(views[i].cam_tilt * DEG);
+        views[i].sin = sinf(views[i].cam_tilt * DEG);
+    }
 }
 
 // ==================================================
 // === projection
 // ==================================================
+// A world point's x and y in the current view's court frame
+static float view_x(vec3_t p) { return V->flip ? -p.x : p.x; }
+static float view_y(vec3_t p) { return V->flip ? COURT_L - p.y : p.y; }
+
 // Camera-space depth of a world point (distance along the view direction)
 static float depth_of(vec3_t p)
 {
-    float dy = p.y - cam_y, dz = p.z - CAM_Z;
-    return dy * cam_cos - dz * cam_sin;
+    float dy = view_y(p) - V->cam_y, dz = p.z - CAM_Z;
+    return dy * V->cos - dz * V->sin;
 }
 
 // Project a world point. False if it's behind the camera.
 static bool project(vec3_t p, spt_t *s, float *depth)
 {
-    float dy = p.y - cam_y, dz = p.z - CAM_Z;
-    float d  = dy * cam_cos - dz * cam_sin;
-    float up = dy * cam_sin + dz * cam_cos;
+    float dy = view_y(p) - V->cam_y, dz = p.z - CAM_Z;
+    float d  = dy * V->cos - dz * V->sin;
+    float up = dy * V->sin + dz * V->cos;
     if (d < 0.1f) return false;
-    s->x = SCREEN_CX + FOCAL * p.x / d;
+    s->x = V->x0 + V->w / 2 + FOCAL * view_x(p) / d;
     s->y = SCREEN_CY - FOCAL * up / d;
     if (depth) *depth = d;
     return true;
+}
+
+// The current view's camera, in world coordinates
+static vec3_t camera_pos(void)
+{
+    vec3_t c = { 0, V->flip ? COURT_L - V->cam_y : V->cam_y, CAM_Z };
+    return c;
 }
 
 static vec3_t v3(float x, float y, float z) { vec3_t v = { x, y, z }; return v; }
@@ -140,8 +183,8 @@ static vec3_t add_scaled(vec3_t a, vec3_t d, float k) { return v3(a.x + d.x * k,
 static void hline(int x0, int x1, int y, char color)
 {
     if (y < 0 || y >= SCREEN_H) return;
-    if (x0 < 0) x0 = 0;
-    if (x1 > SCREEN_W - 1) x1 = SCREEN_W - 1;
+    if (x0 < V->x0) x0 = V->x0;
+    if (x1 > V->x0 + V->w - 1) x1 = V->x0 + V->w - 1;
     if (x1 < x0) return;
     drawHLine(x0, y, x1 - x0 + 1, color);
 }
@@ -184,12 +227,38 @@ static void fill_circle(float cx, float cy, float r, char color)
     }
 }
 
-// A line between two world points (drawLine clips per pixel)
+// Clip the segment a-b to the current view (Liang-Barsky); false if none of it is inside.
+// drawLine itself only clips per pixel, to the whole screen.
+static bool clip_line(spt_t *a, spt_t *b)
+{
+    float t0 = 0, t1 = 1, dx = b->x - a->x, dy = b->y - a->y;
+    const float p[4] = { -dx, dx, -dy, dy };
+    const float q[4] = { a->x - V->x0, V->x0 + V->w - 1 - a->x, a->y, SCREEN_H - 1 - a->y };
+    for (int i = 0; i < 4; i++) {
+        if (p[i] == 0) {
+            if (q[i] < 0) return false;
+        } else {
+            float r = q[i] / p[i];
+            if (p[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+            else          { if (r < t0) return false; if (r < t1) t1 = r; }
+        }
+    }
+    spt_t s = *a;
+    a->x = s.x + t0 * dx; a->y = s.y + t0 * dy;
+    b->x = s.x + t1 * dx; b->y = s.y + t1 * dy;
+    return true;
+}
+
+static void line2d(spt_t a, spt_t b, char color)
+{
+    if (clip_line(&a, &b)) drawLine((short)a.x, (short)a.y, (short)b.x, (short)b.y, color);
+}
+
+// A line between two world points
 static void world_line(vec3_t a, vec3_t b, char color)
 {
     spt_t sa, sb;
-    if (project(a, &sa, NULL) && project(b, &sb, NULL))
-        drawLine((short)sa.x, (short)sa.y, (short)sb.x, (short)sb.y, color);
+    if (project(a, &sa, NULL) && project(b, &sb, NULL)) line2d(sa, sb, color);
 }
 
 static void thick_line(spt_t a, spt_t b, int width, char color)
@@ -198,7 +267,7 @@ static void thick_line(spt_t a, spt_t b, int width, char color)
     bool steep = fabsf(dy) > fabsf(dx);
     for (int k = -(width / 2); k <= (width - 1) / 2; k++) {
         float ox = steep ? k : 0, oy = steep ? 0 : k;
-        drawLine((short)(a.x + ox), (short)(a.y + oy), (short)(b.x + ox), (short)(b.y + oy), color);
+        line2d((spt_t){ a.x + ox, a.y + oy }, (spt_t){ b.x + ox, b.y + oy }, color);
     }
 }
 
@@ -295,7 +364,8 @@ static void draw_racket(const racket_pose_t *r)
     if (!project(r->grip, &g, NULL) || !project(neck, &n, NULL)) return;
     thick_line(g, n, 3, FRAME_COLOR);
     // Seen edge-on, the strings would be a sliver: draw just the rim
-    vec3_t to_cam = v3(-center.x, cam_y - center.y, CAM_Z - center.z);
+    vec3_t cam = camera_pos();
+    vec3_t to_cam = v3(cam.x - center.x, cam.y - center.y, cam.z - center.z);
     float dist = sqrtf(to_cam.x * to_cam.x + to_cam.y * to_cam.y + to_cam.z * to_cam.z);
     float facing_cam = (r->normal.x * to_cam.x + r->normal.y * to_cam.y + r->normal.z * to_cam.z) / dist;
     if (fabsf(facing_cam) > 0.15f) fill_convex(pts, OVAL_POINTS, STRINGS_COLOR);
@@ -417,14 +487,14 @@ static void draw_ball(const vec3_t *b)
 {
     spt_t s;
     float d;
-    if (project(*b, &s, &d)) fill_circle(s.x, s.y, BALL_DRAW_R_M * FOCAL / d, BALL_COLOR);
+    if (project(*b, &s, &d)) fill_circle(s.x, s.y, fmaxf(BALL_DRAW_R_M * FOCAL / d, BALL_MIN_R_PX), BALL_COLOR);
 }
 
 static void draw_ball_shadow(const vec3_t *b)
 {
     spt_t s;
     float d;
-    if (project(v3(b->x, b->y, 0), &s, &d)) fill_circle(s.x, s.y, BALL_DRAW_R_M * FOCAL / d, SHADOW_COLOR);
+    if (project(v3(b->x, b->y, 0), &s, &d)) fill_circle(s.x, s.y, fmaxf(BALL_DRAW_R_M * FOCAL / d, BALL_MIN_R_PX), SHADOW_COLOR);
 }
 
 // ==================================================
@@ -433,14 +503,15 @@ static void draw_ball_shadow(const vec3_t *b)
 static void draw_hud(const sim_t *s, const hud_status_t *h)
 {
     static char text[64];
-    // Score box, top left, clear of the far baseline
-    fillRect(6, 6, 132, 42, BLACK);
-    drawRect(6, 6, 132, 42, WHITE);
+    // Score box: top left, clear of the far baseline; split, top centre across the divider
+    const int box_x = SPLIT_VIEW ? SCREEN_W / 2 - 66 : 6;
+    fillRect(box_x, 6, 132, 42, BLACK);
+    drawRect(box_x, 6, 132, 42, WHITE);
     for (int p = 0; p < 2; p++) {
         // TODO: tennis scores instead of raw point counts
         snprintf(text, sizeof(text), "%cP%d %2d %s", s->server == p ? '*' : ' ', p + 1, s->points[p],
                  h->connected[p] ? "remote" : "auto");
-        drawTextVGA437(12, 10 + 18 * p, text, p == 0 ? PINK : YELLOW, BLACK);
+        drawTextVGA437(box_x + 6, 10 + 18 * p, text, p == 0 ? PINK : YELLOW, BLACK);
     }
     // Each player's last swing, bottom left: strength, and whether it hit or
     // how early or late it was
@@ -465,6 +536,26 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
             snprintf(swing[p], sizeof(swing[p]), "%d %d.%dg %s", h->last_swing_dps[p], mg / 1000, (mg % 1000) / 100,
                      word[r]);
     }
+#if SPLIT_VIEW
+    // Split: each player's own swing and link at the bottom of their half;
+    // the serve prompt in the server's half, who won the point in both
+    for (int p = 0; p < 2; p++) {
+        int x0 = views[p].x0, w = views[p].w;
+        snprintf(text, sizeof(text), "P%d %s", p + 1, swing[p]);
+        drawTextGLCD(x0 + 8, SCREEN_H - 12, text, WHITE, SURROUND_COLOR);
+        int len = snprintf(text, sizeof(text), "%s", h->link[p] ? h->link[p] : "");
+        drawTextGLCD((x0 + w - 8 - 6 * len) & ~1, SCREEN_H - 12, text, LIGHT_BLUE, SURROUND_COLOR);
+    }
+    // Top outer corner of a half: clear of the score box and the far court
+    #define CORNER_X(v, px) ((v) == 0 ? 8 : SCREEN_W - 8 - (px))
+    if (s->state == GS_SERVE_WAIT && h->connected[s->server]) {
+        int len = snprintf(text, sizeof(text), "P%d: press to serve", s->server + 1);
+        drawTextVGA437(CORNER_X(s->server, 8 * len), 10, text, WHITE, BLACK);
+    } else if (s->state == GS_POINT_OVER && s->last_winner >= 0) {
+        int len = snprintf(text, sizeof(text), "Point P%d", s->last_winner + 1);
+        for (int v = 0; v < 2; v++) drawTextArial24(CORNER_X(v, 16 * len), 8, text, WHITE, SURROUND_COLOR);
+    }
+#else
     snprintf(text, sizeof(text), "P1 %s  P2 %s", swing[0], swing[1]);
     drawTextGLCD(8, SCREEN_H - 12, text, WHITE, SURROUND_COLOR);
 
@@ -477,6 +568,7 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
         snprintf(text, sizeof(text), "Point P%d", s->last_winner + 1);
         drawTextArial24(148, 8, text, WHITE, SURROUND_COLOR);
     }
+#endif
 
     // How to align, between points while anyone's remote is connected (text
     // is opaque: not over a rally); an alignment's result for a few seconds
@@ -490,9 +582,11 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
                      SURROUND_COLOR);
     }
 
+#if !SPLIT_VIEW
     // Each remote's Bluetooth link, bottom right
     int len = snprintf(text, sizeof(text), "P1 %s  P2 %s", h->link[0], h->link[1]);
     drawTextGLCD((SCREEN_W - 8 - 6 * len) & ~1, SCREEN_H - 12, text, LIGHT_BLUE, SURROUND_COLOR);
+#endif
 }
 
 // ==================================================
@@ -500,43 +594,33 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
 // ==================================================
 typedef struct { float depth; int kind; int p; } drawable_t;   // kind 0 = player, 1 = ball
 
-void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t rackets_in[2], float dt_s)
+// View v's camera, eased: back with its player when they'd leave the bottom
+// of the view; tilted up a little when the opponent backs up
+static void follow(view_t *v, const sim_t *s, int p, float k)
 {
-    if (dt_s > 0.25f) dt_s = 0.25f;
-
-    // Camera, eased: back with the near player when they'd leave the bottom of
-    // the view; tilted up a little when the far player backs up
-    float k = 1 - expf(-dt_s / CAM_FOLLOW_TAU_S);
-    float near_y = s->players[0].y, far_y = s->players[1].y;
+    float near_y = v->flip ? COURT_L - s->players[p].y : s->players[p].y;
+    float far_y = v->flip ? COURT_L - s->players[1 - p].y : s->players[1 - p].y;
     float want_y = near_y - CAM_FOLLOW_M < CAM_Y ? near_y - CAM_FOLLOW_M : CAM_Y;
-    cam_y += (want_y - cam_y) * k;
-    float head_angle = atan2f(CAM_Z - FAR_HEAD_M, far_y - cam_y) / DEG;
+    v->cam_y += (want_y - v->cam_y) * k;
+    float head_angle = atan2f(CAM_Z - FAR_HEAD_M, far_y - v->cam_y) / DEG;
     float want_tilt = head_angle + vfov_half_deg < CAM_TILT_DEG ? head_angle + vfov_half_deg : CAM_TILT_DEG;
-    cam_tilt += (want_tilt - cam_tilt) * k;
-    cam_cos = cosf(cam_tilt * DEG);
-    cam_sin = sinf(cam_tilt * DEG);
+    v->cam_tilt += (want_tilt - v->cam_tilt) * k;
+    v->cos = cosf(v->cam_tilt * DEG);
+    v->sin = sinf(v->cam_tilt * DEG);
+}
 
-    racket_pose_t rackets[2];
-    for (int p = 0; p < 2; p++) {
-        rackets[p] = player_racket(s, p, rackets_in ? &rackets_in[p] : NULL, dt_s);
-        drawn_racket[p] = rackets[p];
-    }
-
-    // Every frame starts blank
-    clearLowFrame(0, SURROUND_COLOR);
+// The court, players and ball as the current view (V) sees them
+static void draw_view(const sim_t *s, const racket_pose_t rackets[2], vec3_t ball)
+{
     draw_court();
     for (int p = 0; p < 2; p++) draw_ground_disc(s->players[p].x, s->players[p].y, BODY_R * 0.9f, SHADOW_COLOR);
-    // The ball as drawn: after a late hit it glides onto its new path
-    vec3_t ball = sim_ball_drawn(s);
     draw_ball_shadow(&ball);
 
     // Players and the ball, back to front; the net between the two halves
-    drawable_t items[3] = {
-        { depth_of(body_center(s->players[0].x, s->players[0].y)), 0, 0 },
-        { depth_of(body_center(s->players[1].x, s->players[1].y)), 0, 1 },
-        { depth_of(ball), 1, 0 },
-    };
-    bool far_side[3] = { s->players[0].y > NET_Y, s->players[1].y > NET_Y, ball.y > NET_Y };
+    vec3_t at[3] = { body_center(s->players[0].x, s->players[0].y), body_center(s->players[1].x, s->players[1].y), ball };
+    drawable_t items[3] = { { depth_of(at[0]), 0, 0 }, { depth_of(at[1]), 0, 1 }, { depth_of(ball), 1, 0 } };
+    bool far_side[3];
+    for (int i = 0; i < 3; i++) far_side[i] = view_y(at[i]) > NET_Y;
     int order[3] = { 0, 1, 2 };
     for (int i = 0; i < 3; i++) for (int j = i + 1; j < 3; j++) {
         // Far side first, then by depth, farthest first
@@ -552,7 +636,33 @@ void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t
         else draw_ball(&ball);
     }
     if (!net_drawn) draw_net();
+}
 
+void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t rackets_in[2], float dt_s)
+{
+    if (dt_s > 0.25f) dt_s = 0.25f;
+    float k = 1 - expf(-dt_s / CAM_FOLLOW_TAU_S);
+    for (int v = 0; v < N_VIEWS; v++) follow(&views[v], s, v, k);
+
+    racket_pose_t rackets[2];
+    for (int p = 0; p < 2; p++) {
+        rackets[p] = player_racket(s, p, rackets_in ? &rackets_in[p] : NULL, dt_s);
+        drawn_racket[p] = rackets[p];
+    }
+    // The ball as drawn: after a late hit it glides onto its new path
+    vec3_t ball = sim_ball_drawn(s);
+
+    // Every frame starts blank
+    clearLowFrame(0, SURROUND_COLOR);
+    for (int v = 0; v < N_VIEWS; v++) {
+        V = &views[v];
+        draw_view(s, rackets, ball);
+    }
+    V = &views[0];
+#if SPLIT_VIEW
+    drawVLine(SCREEN_W / 2 - 1, 0, SCREEN_H, BLACK);
+    drawVLine(SCREEN_W / 2, 0, SCREEN_H, BLACK);
+#endif
     draw_hud(s, h);
 }
 

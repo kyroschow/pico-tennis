@@ -49,7 +49,8 @@ common/   tennis_net.h          BLE names and connection settings, the 20-byte r
           pt_cornell_rp2040_v1_4.h  protothreads (Bruce Land)
 game/     physics, movement, sim, pose   the game in plain C (no SDK, so it also builds on the laptop)
 console/  console.c             BLE central (connects to both remotes), game loop (core 1), haptics
-          render.c              VGA drawing: camera, court, net, players, rackets, ball, HUD
+          render.c              VGA drawing: camera, court, net, players, rackets, ball, HUD;
+                                split screen, each player's view from behind them (SPLIT_VIEW)
           sound.c/.h            DDS sound effects, from the Lab 1 DDS + MCP4822 code
           VGA/                  VGA_Graphics driver (vga16_graphics_v3, RP2350 double-buffered), unchanged
 test/     game_test.c, run.sh   laptop tests of game/; render_preview.c draws frames; host_vga/ stand-in SDK headers

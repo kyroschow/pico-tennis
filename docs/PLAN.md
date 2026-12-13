@@ -695,6 +695,17 @@ wherever the ball was when the packet arrived.
   the ball. On a big turn the handle end leaves the body by a few pixels for
   a frame or two.
 
+**Split screen** (2026-12-10). Each player sees the court from behind
+themselves: player 1 on the left half, player 2 on the right (`render.c`,
+`SPLIT_VIEW`; 0 restores the single full-width view from behind player 1).
+Player 2's view turns the court 180° about its centre, then uses the same
+camera. A half is portrait (320 × 480), so its camera is higher and steeper,
+like a broadcast camera (10.8 m up, 46°, focal 330 px), to fit the singles
+court from the near baseline to the far player. Lines are clipped to their
+half; the score box sits across the divider, and each player's swing and link
+are at the bottom of their half. Drawing two views costs about 1.6× one on the
+laptop; check `frame max` and `overruns` in the console log on hardware.
+
 The serve now alternates every point (there's no game scoring yet), so P2
 gets to serve.
 
