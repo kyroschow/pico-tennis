@@ -1,7 +1,7 @@
 // Scrolling strip chart on a canvas, in the style of the Lab 3 / MPU6050 demo
 // VGA plots: x, y, z in white, red, green on black, cyan axes.
 
-import { aimSide } from '../game/movement';
+import { aimSide } from './aim';
 import type { Trace } from './trace';
 
 export const AXIS_COLORS = ['#ffffff', '#ff5c5c', '#4dff6a'];   // x, y, z

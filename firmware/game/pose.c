@@ -1,6 +1,6 @@
 /**
  * ECE 5730 Final Project: the racket and its swing. C port of
- * web/src/pose.ts; see pose.h.
+ * the web app's pose.ts; see pose.h.
  */
 
 /*

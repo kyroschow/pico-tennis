@@ -1,6 +1,7 @@
 /**
  * ECE 5730 Final Project: the racket and its swing (PLAN.md, "Player model
- * and racket"). C port of web/src/pose.ts. Pure math in the game frame.
+ * and racket"). Ported from the web app's pose.ts
+ * (removed 2026-12-03, in git history). Pure math in the game frame.
  *
  * The racket is a spoke out from the center of the player's body: the handle
  * points back into the body and the head points out. A swing is a timed

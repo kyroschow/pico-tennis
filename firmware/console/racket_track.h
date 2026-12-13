@@ -7,9 +7,10 @@
  *
  *  - M_mount: racket axes -> board axes (racket_mount.h).
  *  - q_remote: board -> the remote's world (z up, heading arbitrary).
- *  - Q_yaw: the heading correction. "Point at the screen and press serve"
- *    snaps the heading to 0 (toward the net); while the remote is still, the
- *    heading leaks back toward 0 (gyro heading drifts with no magnetometer).
+ *  - Q_yaw: the heading correction. Holding the serve button 5 s with the
+ *    racket's head pointed at the screen aligns it (racket_track_align):
+ *    that direction becomes 0, toward the net.
+ *    Gyro heading drifts with no magnetometer: align again when aim drifts.
  *  - Q_facing: player 2 faces -y, so turn their frame 180 degrees about z.
  *
  * It also decides how much of the racket comes from the remote (weight 0..1):
@@ -50,16 +51,25 @@ typedef struct {
 void racket_track_init(racket_track_t *t, quat_t mount);
 // A new pose from player p's remote (PKT_POSE), received at now_ms
 void racket_track_pose(racket_track_t *t, quat_t q_remote, uint16_t flags, float max_gyro_dps, uint32_t now_ms);
-// Player p pressed serve: the racket's current heading becomes "toward the net".
-// Skipped if the racket is near vertical, where heading is ill-defined.
-void racket_track_snap(racket_track_t *t);
-// Once a frame: advance the heading leak and the blend, and give the racket's
+// Player p held the serve button ALIGN_PRESS_MS with the racket's head
+// pointed at the screen: that direction becomes "toward the net". Refused
+// unless the latest pose is live, still, and its long axis within
+// ALIGN_LEVEL_DEG of level (the screen may be a little above or below).
+typedef enum { ALIGN_OK, ALIGN_NO_POSE, ALIGN_MOVING, ALIGN_NOT_LEVEL } align_result_t;
+#define ALIGN_LEVEL_DEG 45.0f
+align_result_t racket_track_align(racket_track_t *t);
+// Once a frame: advance the blend, and give the racket's
 // long axis and string normal in the game frame (unit vectors; the long axis
 // kept between 50 degrees below and 70 above horizontal). Returns the weight.
 float racket_track_update(racket_track_t *t, int p, uint32_t now_ms, float dt_s, qvec_t *dir, qvec_t *normal);
 // The racket's heading in the player's own frame, degrees (0 = toward the
 // net, + = to their right), for the log
 float racket_track_heading_deg(const racket_track_t *t);
+// Where the strings face, in the player's own frame: degrees to their right
+// of the net, for whichever face is toward the net (a backhand hits with the
+// back). False if the face is tilted more than FACE_FLAT_DEG up or down, so
+// its heading means little. From the latest pose, with the heading correction.
+bool racket_track_face_deg(const racket_track_t *t, float *deg);
 
 #endif
 // ################### END AI-GENERATED CODE ###################

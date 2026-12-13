@@ -57,7 +57,7 @@
             "windows": { "command": "${env:USERPROFILE}/.pico-sdk/openocd/0.12.0+dev/openocd.exe" }
         },
         {
-            "label": "Web: dev server",
+            "label": "IMU dashboard (dev server)",
             "type": "shell",
             "command": "npm run dev",
             "options": { "cwd": "${workspaceFolder}/web" },
@@ -68,7 +68,7 @@
             }
         },
         {
-            "label": "Web: test",
+            "label": "IMU dashboard tests",
             "type": "shell",
             "command": "npm test",
             "options": { "cwd": "${workspaceFolder}/web" },

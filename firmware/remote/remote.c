@@ -1,13 +1,14 @@
 /**
  * ECE 5730 Final Project: tennis remote (one per player, Pico W).
- * Based on Hunter Adams' MPU6050 IMU demo (vha3@cornell.edu) and the
- * WiFi/UDP demo (Andrew McDonnell, Bruce Land).
+ * Based on Hunter Adams' MPU6050 IMU demo (vha3@cornell.edu) and his
+ * Bluetooth GATT server demo.
  *
- * Joins the console's access point, samples the IMU at 1 kHz, runs a
- * complementary filter for orientation, detects swings from the total
- * acceleration, and sends a small UDP packet to the console for each swing,
- * serve-button press and heartbeat. The serve button also power-cycles the
- * IMU, which recovers one that has stopped answering.
+ * A Bluetooth LE peripheral that the console connects to. Samples the IMU at
+ * 1 kHz, runs a Mahony filter for orientation, detects swings from the total
+ * acceleration, and notifies the console of each swing, serve-button press
+ * and pose, plus a status once a second. A short press of the serve button
+ * serves; a 5 s hold aligns the racket (head pointed at the screen) and
+ * power-cycles the IMU, which recovers one that has stopped answering.
  * Build tennis_remote_p1 or tennis_remote_p2; the only difference is PLAYER_ID.
  *
  * HARDWARE CONNECTIONS
@@ -21,9 +22,9 @@
  *  - GPIO 0/1 --> UART0 TX/RX, 115200 baud, debug printout
  *
  * RESOURCES USED
- *  - Core 0: CYW43 + lwIP (background IRQ), protothreads for networking
+ *  - Core 0: CYW43 + BTstack (background IRQ), protothreads for the link
  *  - Core 1: PWM slice 2 wrap interrupt at 1 kHz for the IMU (no PWM pins used);
- *    between interrupts, the IMU dashboard stream over USB (web/imu.html)
+ *    between interrupts, the IMU dashboard stream over USB (web/, the dashboard)
  *  - I2C0 at 400 kHz
  *  - GPIO 10 as the IMU's supply, 12 mA drive
  */
@@ -60,9 +61,21 @@ imu_init(), and its PWM configuration into imu_irq_start(), both unchanged.
 
 Later on 2026-11-19 Claude Code added the link diagnostics: timestamped WiFi
 events, the reset cause, the heartbeat's diagnostic fields, and a once-a-second
-summary of failed sends in place of the demo's printf on every failure; and
+summary of failed sends in place of the demo's printf on every failure; the
+LED flash per heartbeat sent; and
 the racket tracking: the Mahony filter (imu_filter.c) in place of the
 complementary filter in the ISR, and PKT_POSE at POSE_HZ.
+
+On 2026-12-04 Claude Code replaced WiFi/UDP with Bluetooth LE: the remote is
+a GATT server (common/tennis.gatt) whose packets go out as notifications,
+following Hunter Adams' GATT server demo. The WiFi/UDP demo's receive callback
+and send pattern are gone; the haptic packet now arrives as a GATT write.
+
+On 2026-12-08 Claude Code made the swing go out as soon as its peak is over
+(PEAK_OVER_FRAC) and raised ACCEL_FAST_G from 4 to 8 g; on 2026-12-09 the
+serve button's short press (serve, on release) and 5 s hold (align), with the
+IMU power cycle moved into the hold, and the accelerometer calibration
+(accel_cal.h) applied to each sample (inside banners).
 
 The complementary filter follows the form used in Lab 3.
 */
@@ -74,6 +87,7 @@ The complementary filter follows the form used in Lab 3.
 // Include PICO libraries
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
+#include "pico/flash.h"
 #include "pico/sync.h"
 #include "pico/util/queue.h"
 // Include hardware libraries
@@ -86,14 +100,18 @@ The complementary filter follows the form used in Lab 3.
 #include "hardware/watchdog.h"
 #include "hardware/structs/vreg_and_chip_reset.h"
 // ################### END AI-GENERATED CODE ###################
-// LWIP libraries
-#include "lwip/pbuf.h"
-#include "lwip/udp.h"
+// ################## BEGIN AI-GENERATED CODE ##################
+// Bluetooth LE (BTstack, through the CYW43 driver)
+#include "pico/cyw43_arch.h"
+#include "btstack.h"
+#include "tennis_ble.h"
+// ################### END AI-GENERATED CODE ###################
 // Include custom libraries
-#include "connect.h"
 #include "mpu6050.h"
 // ################## BEGIN AI-GENERATED CODE ##################
 #include "imu_filter.h"
+#include "accel_cal.h"
+#include "swing_detect.h"
 // ################### END AI-GENERATED CODE ###################
 #include "tennis_net.h"
 #include "pt_cornell_rp2040_v1_4.h"
@@ -116,22 +134,9 @@ The complementary filter follows the form used in Lab 3.
 // IMU sample period, set by the PWM wrap below (150 MHz / 25 / 6000 = 1 kHz)
 #define IMU_DT 0.001f
 
-// Swing detector (accelerometer only), from Patrick's hardware tests. Total
-// acceleration |a| = sqrt(ax^2+ay^2+az^2) is about 1 g at rest. A swing starts
-// when |a| rises above ACCEL_START_G and ends when it falls back below
-// ACCEL_END_G, or after SWING_MAX_MS. Tune with the IMU dashboard's |a| trace.
-#define ACCEL_START_G     2.0f
-#define ACCEL_END_G       1.3f
-#define ACCEL_FAST_G      4.0f    // peak |a| that counts as a full-power swing
-#define SWING_MAX_MS      200
-#define SWING_COOLDOWN_MS 300
-// The swing's strength goes to the console as deg/s on the scale the game
-// maps to ball speed (SWING_SLOW_DPS..SWING_FAST_DPS in web/src/game/constants.ts):
-// peak |a| from ACCEL_START_G to ACCEL_FAST_G maps onto this range
-#define DET_SLOW_DPS 300.0f
-#define DET_FAST_DPS 1500.0f
-// The shot's direction is gyro X at the peak |a|, sent as it is: the game
-// decides left (+), right (-) or straight (AIM_DEADBAND_DPS)
+// Swing detector (accelerometer only), from Patrick's hardware tests:
+// swing_detect.h (its thresholds) and swing_detect.c. The shot's direction is
+// gyro X at the peak |a|, sent as it is.
 
 // After switching the IMU's supply on, wait this long before talking to it
 #define IMU_POWER_UP_MS 100
@@ -140,7 +145,7 @@ The complementary filter follows the form used in Lab 3.
 // POSE_DECIMATE-th sample it publishes a pose for core 0 to send (POSE_HZ)
 #define POSE_DECIMATE (1000 / POSE_HZ)
 
-// IMU dashboard (web/imu.html): low-passed accel and gyro streamed over USB.
+// IMU dashboard (web/): low-passed accel and gyro streamed over USB.
 // The low-pass is Lab 3's first-order filter, x += (raw - x) >> shift, run on
 // every 1 kHz sample. Shift 0 is unfiltered; Lab 3 used 5 on the accelerometer
 // (time constant ~32 ms), which smooths a ~100 ms swing too much to read, so
@@ -182,6 +187,20 @@ volatile float accel_mag_g = 0, gyro_x_dps = 0 ;
 volatile bool imu_ready = false ;
 // WHO_AM_I value the MPU6050 returned at init, or -1 if the I2C transfer failed
 volatile int imu_who_am_i = -1 ;
+// Why the IMU didn't answer, checked by imu_init (core 1) and reported on the
+// status line. With the RP2040's pull-downs on SDA/SCL, a line only reads high
+// if the breakout's pull-ups (powered from its VCC) hold it up, so:
+//   imu_sda_up/scl_up    the line is wired to a powered breakout
+//   imu_sda_off/scl_off  the same with GP10 switched off for a moment: low
+//                        means GP10 is what powers the breakout
+// plus the supply pin's real level and every address that answered a scan
+volatile int imu_pwr_level = -1, imu_sda_up = -1, imu_scl_up = -1, imu_sda_off = -1, imu_scl_off = -1 ;
+// A bit-banged address probe for 0x68 and 0x69, on SDA/SCL as wired and with
+// the two swapped: bit 0 = 0x68 answered, bit 1 = 0x69
+volatile int imu_bb_normal = -1, imu_bb_swapped = -1 ;
+#define IMU_SCAN_MAX 4
+volatile uint8_t imu_found[IMU_SCAN_MAX] ;
+volatile int imu_found_n = -1 ;   // -1 = not scanned
 // Set by core 0 when the serve button is pressed; core 1 power-cycles the IMU
 // and counts it in imu_power_cycles
 volatile bool imu_power_cycle_request = false ;
@@ -211,104 +230,51 @@ typedef struct {
 static queue_t dash_queue ;
 static uint32_t dash_dropped = 0 ;   // entries lost because the queue was full
 
-// Serve button event, set by the button thread, cleared by the send thread
+// Serve button events, set by the button thread, cleared by the send thread:
+// a press (serve) and a long hold (align)
 volatile bool button_event = false ;
+volatile bool align_event = false ;
 
-// UDP: one PCB for sending to and receiving from the console
-static struct udp_pcb *remote_pcb ;
-static ip_addr_t console_addr ;
 // ################## BEGIN AI-GENERATED CODE ##################
-// For the status line: UDP packets handed to lwIP, and ones it refused
+// For the status line: packets handed to BTstack, and ones it refused
 static uint32_t packets_sent = 0, packets_failed = 0 ;
-// Link diagnostics, also sent to the console in each heartbeat (tennis_net.h)
-static volatile int32_t link_rssi = 0 ;   // dBm, updated once a second
-static uint16_t reset_cause = 0 ;         // TENNIS_RESET_* bits, read at boot
-static int last_send_err = 0 ;            // lwIP error of the last failed send
-static uint32_t hb_max_gap_ms = 0 ;       // longest gap between heartbeats this second
+static int last_send_err = 0 ;             // BTstack error of the last refused notification
+static uint16_t reset_cause = 0 ;          // TENNIS_RESET_* bits, read at boot
+static volatile uint32_t isr_us_last = 0 ; // longest IMU ISR in the last full second, us
 
 // Timestamped event line: [ms since boot] P<n> ...
 #define LOG(fmt, ...) printf("[%7lu] P%d " fmt "\n", (unsigned long)to_ms_since_boot(get_absolute_time()), \
                              PLAYER_ID, ##__VA_ARGS__)
-
-static const char *lwip_err_name(int e)
-{
-    switch (e) {
-    case ERR_MEM: return "out of memory" ;
-    case ERR_BUF: return "buffer error" ;
-    case ERR_RTE: return "no route (no IP / link down)" ;
-    case ERR_IF:  return "netif error" ;
-    case ERR_CONN: return "not connected" ;
-    case ERR_ARG: return "bad argument" ;
-    default: return "other" ;
-    }
-}
 // ################### END AI-GENERATED CODE ###################
 static uint8_t tx_seq = 0 ;
 
+// ################## BEGIN AI-GENERATED CODE ##################
 // ==================================================
-// Swing detector state, only touched by the ISR
-enum { SWING_IDLE, SWING_ACTIVE, SWING_COOLDOWN } ;
-static int swing_state = SWING_IDLE ;
-static float swing_peak_g, swing_peak_gyro_x ;
-static uint32_t swing_start_ms, swing_peak_ms, swing_cooldown_until ;
+// Swing detector (swing_detect.c), only touched by the ISR
+static swing_detect_t swing_det ;
 
-// Patrick's detector: a swing is a burst of total acceleration. Its strength
-// is the peak |a|, and its direction is gyro X at that peak.
-static void detect_swing(float accel_mag, float gyro_x, uint32_t now_ms)
+// Report a swing to core 0 (and mark it on the dashboard). The timestamp is
+// the moment of peak |a|, the best guess at the contact time.
+static void report_swing(const swing_report_t *r, uint32_t now_ms)
 {
-    switch (swing_state) {
-    case SWING_IDLE:
-        if (accel_mag > ACCEL_START_G) {
-            swing_state = SWING_ACTIVE ;
-            swing_peak_g = accel_mag ;
-            swing_peak_gyro_x = gyro_x ;
-            swing_start_ms = swing_peak_ms = now_ms ;
-        }
-        break ;
-    case SWING_ACTIVE:
-        if (accel_mag > swing_peak_g) {
-            swing_peak_g = accel_mag ;
-            swing_peak_gyro_x = gyro_x ;
-            swing_peak_ms = now_ms ;
-        }
-        if (accel_mag < ACCEL_END_G || (now_ms - swing_start_ms) > SWING_MAX_MS) {
-            // Peak |a| becomes the swing's strength, on the deg/s scale the game expects
-            float s = (swing_peak_g - ACCEL_START_G) / (ACCEL_FAST_G - ACCEL_START_G) ;
-            if (s < 0) s = 0 ;
-            if (s > 1) s = 1 ;
-            float dps = DET_SLOW_DPS + s * (DET_FAST_DPS - DET_SLOW_DPS) ;
-            uint16_t duration = (uint16_t)(now_ms - swing_start_ms) ;
-            uint16_t peak_mg = (uint16_t)(swing_peak_g * 1000.0f) ;
-
-            // Hand the swing to core 0. The timestamp is the moment of peak
-            // |a|, the best guess at the contact time.
-            tennis_pkt_t pkt = {
-                .type = PKT_SWING,
-                .remote_ms = swing_peak_ms,
-                .peak_dps = (int16_t)dps,
-                .duration_ms = duration,
-                .pitch_cdeg = (int16_t)(pitch_deg * 100),
-                .roll_cdeg = (int16_t)(roll_deg * 100),
-                .aim_dps = (int16_t)swing_peak_gyro_x,
-                .peak_mg = peak_mg,
-            } ;
-            queue_try_add(&swing_queue, &pkt) ;
-            // Mark the swing on the dashboard, at the sample of peak |a|
-            if (dash_streaming) {
-                dash_entry_t mark = { .kind = DASH_SWING, .tick = imu_tick - (now_ms - swing_peak_ms) } ;
-                mark.v[0] = (fix15)dps ;
-                mark.v[1] = (fix15)duration ;
-                mark.v[2] = (fix15)peak_mg ;
-                mark.v[3] = (fix15)swing_peak_gyro_x ;
-                if (!queue_try_add(&dash_queue, &mark)) dash_dropped++ ;
-            }
-            swing_state = SWING_COOLDOWN ;
-            swing_cooldown_until = now_ms + SWING_COOLDOWN_MS ;
-        }
-        break ;
-    case SWING_COOLDOWN:
-        if ((int32_t)(now_ms - swing_cooldown_until) >= 0) swing_state = SWING_IDLE ;
-        break ;
+    tennis_pkt_t pkt = {
+        .type = PKT_SWING,
+        .remote_ms = r->peak_ms,
+        .peak_dps = (int16_t)r->dps,
+        .duration_ms = r->duration_ms,
+        .roll_cdeg = (int16_t)(roll_deg * 100),   // pitch_cdeg: SWING_AGE_MS, set when sent
+        .aim_dps = (int16_t)r->gyro_x,
+        .peak_mg = r->peak_mg,
+    } ;
+    queue_try_add(&swing_queue, &pkt) ;
+    // Mark the swing on the dashboard, at the sample of peak |a|
+    if (dash_streaming) {
+        dash_entry_t mark = { .kind = DASH_SWING, .tick = imu_tick - (now_ms - r->peak_ms) } ;
+        mark.v[0] = (fix15)r->dps ;
+        mark.v[1] = (fix15)r->duration_ms ;
+        mark.v[2] = (fix15)r->peak_mg ;
+        mark.v[3] = (fix15)r->gyro_x ;
+        if (!queue_try_add(&dash_queue, &mark)) dash_dropped++ ;
     }
 }
 // ################### END AI-GENERATED CODE ###################
@@ -341,9 +307,16 @@ void on_pwm_wrap() {
     // The RP2040's Cortex-M0+ has no FPU, so these floats run in software.
     // The status line reports this ISR's longest run each second (and
     // ISR_GPIO shows it on a scope); it must stay well under the 1 ms period.
-    float ax = fix2float15(acceleration[0]) ;
-    float ay = fix2float15(acceleration[1]) ;
-    float az = fix2float15(acceleration[2]) ;
+    // Corrected for this board's accelerometer (accel_cal.h); the dashboard
+    // stream below stays raw, for measuring that correction again
+#if PLAYER_ID == 1
+    static const float acc_off[3] = ACCEL_OFFSET_P1, acc_scale[3] = ACCEL_SCALE_P1 ;
+#else
+    static const float acc_off[3] = ACCEL_OFFSET_P2, acc_scale[3] = ACCEL_SCALE_P2 ;
+#endif
+    float ax = (fix2float15(acceleration[0]) - acc_off[0]) * acc_scale[0] ;
+    float ay = (fix2float15(acceleration[1]) - acc_off[1]) * acc_scale[1] ;
+    float az = (fix2float15(acceleration[2]) - acc_off[2]) * acc_scale[2] ;
     float gx = fix2float15(gyro[0]) ;
     float gy = fix2float15(gyro[1]) ;
     float gz = fix2float15(gyro[2]) ;
@@ -356,7 +329,7 @@ void on_pwm_wrap() {
         pose_count = 0 ;
         float max_gyro ;
         uint16_t flags = imu_filter_take_flags(&imu_f, &max_gyro) ;
-        if (swing_state == SWING_ACTIVE) flags |= POSE_SWING_ACTIVE ;
+        if (swing_detect_active(&swing_det)) flags |= POSE_SWING_ACTIVE ;
         pose_seq++ ;   // odd: writing
         __dmb() ;
         pose_snap.q = imu_f.q ;
@@ -370,7 +343,9 @@ void on_pwm_wrap() {
     float accel_mag = sqrtf(ax*ax + ay*ay + az*az) ;
     accel_mag_g = accel_mag ;
     gyro_x_dps = gx ;
-    detect_swing(accel_mag, gx, to_ms_since_boot(get_absolute_time())) ;
+    uint32_t now_ms = to_ms_since_boot(get_absolute_time()) ;
+    swing_report_t swing ;
+    if (swing_detect_update(&swing_det, accel_mag, gx, now_ms, &swing)) report_swing(&swing, now_ms) ;
 
     // Dashboard: Lab 3's first-order low-pass on all six axes, every sample
     // (so the filter's time constant doesn't depend on the stream rate), then
@@ -407,88 +382,261 @@ static int64_t haptic_off(alarm_id_t id, void *user_data)
     return 0 ; // don't reschedule
 }
 
-// Runs in the lwIP background interrupt: keep it short
-static void udp_recv_callback(void *arg, struct udp_pcb *upcb, struct pbuf *p,
-                              const ip_addr_t *addr, u16_t port)
+// Bluetooth LE peripheral. BTstack runs in the CYW43 driver's background
+// interrupt on core 0; the protothreads (also core 0) take its lock before
+// touching anything below or calling BTstack.
+static const char *ble_name = PLAYER_ID == 1 ? TENNIS_BLE_NAME_P1 : TENNIS_BLE_NAME_P2 ;
+static hci_con_handle_t ble_con = HCI_CON_HANDLE_INVALID ;  // the console, when connected
+static volatile bool ble_connected = false ;   // a console is connected
+static volatile bool ble_notify_on = false ;   // ... and has turned TX notifications on
+static volatile uint16_t ble_interval = 0 ;    // the connection interval, 1.25 ms units
+static btstack_packet_callback_registration_t hci_callback ;
+
+// Outgoing packets, waiting for BTstack to say it can send (ATT_EVENT_CAN_SEND_NOW).
+// Swings, presses and the status go in order; a pose waiting to go out is
+// replaced by a newer one, so poses never hold up a swing.
+#define TX_QUEUE_SIZE 8
+static tennis_pkt_t tx_queue[TX_QUEUE_SIZE] ;
+static int tx_head = 0, tx_tail = 0 ;
+static tennis_pkt_t tx_pose ;
+static bool tx_pose_waiting = false ;
+static bool tx_requested = false ;              // a can-send-now event is on its way
+static volatile uint32_t tx_dropped = 0 ;       // packets dropped: queue full, or not connected
+
+static void ble_lock(void) { async_context_acquire_lock_blocking(cyw43_arch_async_context()) ; }
+static void ble_unlock(void) { async_context_release_lock(cyw43_arch_async_context()) ; }
+
+// With the lock held: ask BTstack for a chance to send, if there's anything to send
+static void tx_kick(void)
 {
-    if (p == NULL) return ;
-    tennis_pkt_t pkt ;
-    if (p->tot_len == sizeof(pkt)) {
-        pbuf_copy_partial(p, &pkt, sizeof(pkt), 0) ;
+    if (tx_requested || !ble_notify_on) return ;
+    if (tx_head == tx_tail && !tx_pose_waiting) return ;
+    tx_requested = true ;
+    att_server_request_can_send_now_event(ble_con) ;
+}
+
+// Queue a swing, press or status for the console (from a protothread)
+static void send_event(const tennis_pkt_t *pkt)
+{
+    ble_lock() ;
+    int next = (tx_head + 1) % TX_QUEUE_SIZE ;
+    if (!ble_notify_on || next == tx_tail) {
+        tx_dropped++ ;
+    } else {
+        tx_queue[tx_head] = *pkt ;
+        tx_head = next ;
+        tx_kick() ;
+    }
+    ble_unlock() ;
+}
+
+// Hand the console the newest pose (from a protothread)
+static void send_pose(const tennis_pkt_t *pkt)
+{
+    ble_lock() ;
+    if (ble_notify_on) {
+        tx_pose = *pkt ;
+        tx_pose_waiting = true ;
+        tx_kick() ;
+    }
+    ble_unlock() ;
+}
+
+static void tx_clear(void)
+{
+    tx_head = tx_tail = 0 ;
+    tx_pose_waiting = false ;
+    tx_requested = false ;
+}
+
+// BTstack can send: one notification, then ask again if more is waiting
+static void tx_can_send_now(void)
+{
+    tx_requested = false ;
+    if (!ble_notify_on) return ;
+    tennis_pkt_t out ;
+    if (tx_head != tx_tail) {
+        out = tx_queue[tx_tail] ;
+        tx_tail = (tx_tail + 1) % TX_QUEUE_SIZE ;
+    } else if (tx_pose_waiting) {
+        out = tx_pose ;
+        tx_pose_waiting = false ;
+    } else {
+        return ;
+    }
+    // The header goes on as it's sent, so seq counts packets actually sent
+    // (a replaced pose doesn't leave a gap)
+    out.magic = TENNIS_MAGIC ;
+    out.player = PLAYER_ID ;
+    out.seq = tx_seq++ ;
+    if (out.type == PKT_SWING)
+        SWING_AGE_MS(&out) = (int16_t)(to_ms_since_boot(get_absolute_time()) - out.remote_ms) ;
+    uint8_t err = att_server_notify(ble_con, TENNIS_TX_VALUE_HANDLE, (const uint8_t *)&out, sizeof(out)) ;
+    if (err == ERROR_CODE_SUCCESS) packets_sent++ ;
+    else { packets_failed++ ; last_send_err = err ; }
+    tx_kick() ;
+}
+
+// The console reads TX: nothing to read (it's for notifications)
+static uint16_t att_read_callback(hci_con_handle_t con, uint16_t handle, uint16_t offset,
+                                  uint8_t *buffer, uint16_t buffer_size)
+{
+    (void)con ; (void)handle ; (void)offset ; (void)buffer ; (void)buffer_size ;
+    return 0 ;
+}
+
+// The console writes: TX's notification switch, or a packet on RX (a haptic buzz)
+static int att_write_callback(hci_con_handle_t con, uint16_t handle, uint16_t mode, uint16_t offset,
+                              uint8_t *buffer, uint16_t buffer_size)
+{
+    (void)mode ; (void)offset ;
+    if (handle == TENNIS_TX_CCCD_HANDLE && buffer_size >= 2) {
+        ble_notify_on = (little_endian_read_16(buffer, 0) & GATT_CLIENT_CHARACTERISTICS_CONFIGURATION_NOTIFICATION) != 0 ;
+        LOG("BLE: console turned notifications %s", ble_notify_on ? "ON: sending" : "off") ;
+        if (ble_notify_on) { ble_con = con ; tx_kick() ; }
+        else tx_clear() ;
+    } else if (handle == TENNIS_RX_VALUE_HANDLE && buffer_size == sizeof(tennis_pkt_t)) {
+        tennis_pkt_t pkt ;
+        memcpy(&pkt, buffer, sizeof(pkt)) ;
         if (pkt.magic == TENNIS_MAGIC && pkt.type == PKT_HAPTIC) {
             gpio_put(HAPTIC_PIN, 1) ;
             add_alarm_in_ms(pkt.duration_ms, haptic_off, NULL, true) ;
         }
     }
-    pbuf_free(p) ;
+    return 0 ;
 }
 
-static void remote_udp_init(void)
+static const char *disconnect_reason(uint8_t reason)
 {
-    // The console's DHCP server hands out its own address as the gateway
-    ip_addr_copy_from_ip4(console_addr, *netif_ip_gw4(netif_default)) ;
-
-    cyw43_arch_lwip_begin() ;
-    remote_pcb = udp_new_ip_type(IPADDR_TYPE_ANY) ;
-    if (remote_pcb == NULL || udp_bind(remote_pcb, IP_ANY_TYPE, TENNIS_UDP_PORT) != ERR_OK) {
-        printf("UDP setup failed\n") ;
-    } else {
-        udp_recv(remote_pcb, udp_recv_callback, NULL) ;
+    switch (reason) {
+    case ERROR_CODE_CONNECTION_TIMEOUT: return "supervision timeout: lost the other side" ;
+    case ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION: return "the other side hung up" ;
+    case ERROR_CODE_CONNECTION_TERMINATED_BY_LOCAL_HOST: return "this side hung up" ;
+    case ERROR_CODE_CONNECTION_FAILED_TO_BE_ESTABLISHED: return "never established" ;
+    default: return "other" ;
     }
-    cyw43_arch_lwip_end() ;
 }
 
-// Fill in the header fields and send one packet to the console
-// ################## BEGIN AI-GENERATED CODE ##################
-// Give a new packet its header: a resent copy keeps the same seq, so the
-// console can tell it's a duplicate
-static void stamp_packet(tennis_pkt_t *pkt)
+// Connection events (HCI) and the ATT server's events
+static void ble_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
 {
-    pkt->magic = TENNIS_MAGIC ;
-    pkt->player = PLAYER_ID ;
-    pkt->seq = tx_seq++ ;
-}
-// ################### END AI-GENERATED CODE ###################
-
-static void send_packet(tennis_pkt_t *pkt)
-{
-    // lwIP calls from thread context must hold the lwIP lock in threadsafe_background mode
-    cyw43_arch_lwip_begin() ;
-    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, sizeof(*pkt), PBUF_RAM) ;
-    if (p != NULL) {
-        memcpy(p->payload, pkt, sizeof(*pkt)) ;
-        err_t er = udp_sendto(remote_pcb, p, &console_addr, TENNIS_UDP_PORT) ;
-        pbuf_free(p) ;
-        // ################## BEGIN AI-GENERATED CODE ##################
-        // Failures are summed up once a second by protothread_print, not
-        // printed one by one (10 a second while the link is down)
-        if (er == ERR_OK) packets_sent++ ; else { packets_failed++ ; last_send_err = er ; }
-        // ################### END AI-GENERATED CODE ###################
-    } else {
-        // ################## BEGIN AI-GENERATED CODE ##################
-        packets_failed++ ;
-        last_send_err = ERR_MEM ;
-        // ################### END AI-GENERATED CODE ###################
+    (void)channel ; (void)size ;
+    if (packet_type != HCI_EVENT_PACKET) return ;
+    switch (hci_event_packet_get_type(packet)) {
+    case BTSTACK_EVENT_STATE:
+        if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING) {
+            bd_addr_t addr ;
+            gap_local_bd_addr(addr) ;
+            LOG("BLE: on, advertising as '%s' (%s)", ble_name, bd_addr_to_str(addr)) ;
+        }
+        break ;
+    case HCI_EVENT_META_GAP:
+        if (hci_event_gap_meta_get_subevent_code(packet) == GAP_SUBEVENT_LE_CONNECTION_COMPLETE) {
+            uint8_t status = gap_subevent_le_connection_complete_get_status(packet) ;
+            if (status != ERROR_CODE_SUCCESS) {
+                LOG("BLE: connection failed, status 0x%02x", status) ;
+                break ;
+            }
+            bd_addr_t peer ;
+            gap_subevent_le_connection_complete_get_peer_address(packet, peer) ;
+            ble_con = gap_subevent_le_connection_complete_get_connection_handle(packet) ;
+            ble_interval = gap_subevent_le_connection_complete_get_conn_interval(packet) ;
+            ble_connected = true ;
+            LOG("BLE: CONNECTED to %s (handle 0x%04x): interval %u.%02u ms, latency %u, timeout %u ms",
+                bd_addr_to_str(peer), ble_con, ble_interval * 125 / 100, 25 * (ble_interval & 3),
+                gap_subevent_le_connection_complete_get_conn_latency(packet),
+                gap_subevent_le_connection_complete_get_supervision_timeout(packet) * 10) ;
+        }
+        break ;
+    case HCI_EVENT_LE_META:
+        if (hci_event_le_meta_get_subevent_code(packet) == HCI_SUBEVENT_LE_CONNECTION_UPDATE_COMPLETE) {
+            ble_interval = hci_subevent_le_connection_update_complete_get_conn_interval(packet) ;
+            LOG("BLE: connection updated: interval %u.%02u ms, latency %u, timeout %u ms",
+                ble_interval * 125 / 100, 25 * (ble_interval & 3),
+                hci_subevent_le_connection_update_complete_get_conn_latency(packet),
+                hci_subevent_le_connection_update_complete_get_supervision_timeout(packet) * 10) ;
+        }
+        break ;
+    case HCI_EVENT_DISCONNECTION_COMPLETE: {
+        uint8_t reason = hci_event_disconnection_complete_get_reason(packet) ;
+        LOG("BLE: DISCONNECTED, reason 0x%02x (%s); advertising again", reason, disconnect_reason(reason)) ;
+        ble_con = HCI_CON_HANDLE_INVALID ;
+        ble_connected = false ;
+        ble_notify_on = false ;
+        ble_interval = 0 ;
+        tx_clear() ;
+        break ;
     }
-    cyw43_arch_lwip_end() ;
+    case ATT_EVENT_CAN_SEND_NOW:
+        tx_can_send_now() ;
+        break ;
+    default:
+        break ;
+    }
 }
 
-// Sends swings as soon as core 1 detects them, button presses, and a heartbeat.
-// Swings and presses go out EVENT_SENDS times (same seq), EVENT_RESEND_MS
-// apart, so one lost packet doesn't lose the swing.
+// Start BTstack: the GATT server, and advertising until the console connects
+// (BTstack advertises again by itself after a disconnect)
+static void ble_init(void)
+{
+    l2cap_init() ;
+    sm_init() ;
+    att_server_init(profile_data, att_read_callback, att_write_callback) ;
+    hci_callback.callback = &ble_packet_handler ;
+    hci_add_event_handler(&hci_callback) ;
+    att_server_register_packet_handler(ble_packet_handler) ;
+
+    // Advertising data: flags, and the name the console looks for
+    static uint8_t adv_data[31] ;
+    int name_len = strlen(ble_name) ;
+    int n = 0 ;
+    adv_data[n++] = 2 ;
+    adv_data[n++] = BLUETOOTH_DATA_TYPE_FLAGS ;
+    adv_data[n++] = 0x06 ;   // general discoverable, no BR/EDR
+    adv_data[n++] = name_len + 1 ;
+    adv_data[n++] = BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME ;
+    memcpy(&adv_data[n], ble_name, name_len) ;
+    n += name_len ;
+    bd_addr_t null_addr = { 0 } ;
+    // Connectable undirected advertising (ADV_IND) on all three channels
+    gap_advertisements_set_params(TENNIS_ADV_INTERVAL, TENNIS_ADV_INTERVAL, 0, 0, null_addr, 0x07, 0x00) ;
+    gap_advertisements_set_data(n, adv_data) ;
+    gap_advertisements_enable(1) ;
+
+    hci_power_control(HCI_POWER_ON) ;
+}
+
+// The onboard LED: blinks while waiting for the console, on while connected
+// and sending
+static PT_THREAD (protothread_led(struct pt *pt))
+{
+    PT_BEGIN(pt) ;
+    static bool on = false ;
+    while (1) {
+        PT_YIELD_usec(250000) ;
+        bool want = ble_notify_on ? true : !on ;
+        if (want != on) {
+            on = want ;
+            cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on) ;
+        }
+    }
+    PT_END(pt) ;
+}
+
+// Queues swings as soon as core 1 detects them, button presses, each new
+// pose, and the once-a-second status, for BTstack to send. No resends: the
+// BLE link layer retries until a packet gets through.
 static PT_THREAD (protothread_send(struct pt *pt))
 {
     PT_BEGIN(pt) ;
-    static uint32_t next_heartbeat_ms = 0, last_heartbeat_ms = 0 ;
+    static uint32_t next_status_ms = 0 ;
     static tennis_pkt_t pkt, event ;
-    static int sends ;
-    static bool have_event ;
     static uint32_t pose_seq_sent = 0 ;
     static bool bias_announced = false ;
 
     while (1) {
-        PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event || pose_seq != pose_seq_sent ||
-                           to_ms_since_boot(get_absolute_time()) >= next_heartbeat_ms) ;
+        PT_YIELD_UNTIL(pt, !queue_is_empty(&swing_queue) || button_event || align_event || pose_seq != pose_seq_sent ||
+                           to_ms_since_boot(get_absolute_time()) >= next_status_ms) ;
 
         // A new pose from the ISR: copy it (retrying if the ISR wrote it
         // meanwhile) and send it
@@ -512,8 +660,7 @@ static PT_THREAD (protothread_send(struct pt *pt))
             pkt.type = PKT_POSE ;
             pkt.remote_ms = snap.sample_ms ;
             pose_pack(&pkt, snap.q.w, snap.q.x, snap.q.y, snap.q.z, snap.max_gyro_dps, snap.flags) ;
-            stamp_packet(&pkt) ;
-            send_packet(&pkt) ;
+            send_pose(&pkt) ;
             // The first still second measures the gyro bias: the racket shows
             // the remote's real direction from here on. Buzz to say so.
             if ((snap.flags & POSE_BIAS_VALID) && !bias_announced) {
@@ -524,69 +671,125 @@ static PT_THREAD (protothread_send(struct pt *pt))
             }
         }
 
-        have_event = false ;
         if (queue_try_remove(&swing_queue, &event)) {
-            have_event = true ;
-            printf("SWING %d dps (peak %u mg), gyro X %d dps, %u ms\n",
-                   event.peak_dps, event.peak_mg, event.aim_dps, event.duration_ms) ;
+            LOG("SWING %d dps (peak %u mg), gyro X %d dps, %u ms%s", event.peak_dps, event.peak_mg,
+                event.aim_dps, event.duration_ms, ble_notify_on ? "" : " -- no console connected, not sent") ;
+            send_event(&event) ;
         } else if (button_event) {
             button_event = false ;
             memset(&event, 0, sizeof(event)) ;
             event.type = PKT_BUTTON ;
             event.remote_ms = to_ms_since_boot(get_absolute_time()) ;
-            have_event = true ;
-        }
-        if (have_event) {
-            stamp_packet(&event) ;
-            for (sends = 0 ; sends < EVENT_SENDS ; sends++) {
-                if (sends > 0) PT_YIELD_usec(EVENT_RESEND_MS * 1000) ;
-                send_packet(&event) ;
-            }
+            LOG("serve button%s", ble_notify_on ? "" : " -- no console connected, not sent") ;
+            send_event(&event) ;
+        } else if (align_event) {
+            align_event = false ;
+            memset(&event, 0, sizeof(event)) ;
+            event.type = PKT_ALIGN ;
+            event.remote_ms = to_ms_since_boot(get_absolute_time()) ;
+            LOG("serve button held: align%s", ble_notify_on ? "" : " -- no console connected, not sent") ;
+            send_event(&event) ;
         }
 
         uint32_t now = to_ms_since_boot(get_absolute_time()) ;
-        if (now >= next_heartbeat_ms) {
-            next_heartbeat_ms = now + HEARTBEAT_MS ;
-            // A late heartbeat means this core was held up (a blocking printf,
-            // an lwIP call): the console sees silence even with a good link
-            uint32_t gap = last_heartbeat_ms ? now - last_heartbeat_ms : HEARTBEAT_MS ;
-            last_heartbeat_ms = now ;
-            if (gap > hb_max_gap_ms) hb_max_gap_ms = gap ;
-            if (gap > 3 * HEARTBEAT_MS) LOG("heartbeat %lu ms late: core 0 was held up", (unsigned long)(gap - HEARTBEAT_MS)) ;
+        if (now >= next_status_ms) {
+            next_status_ms = now + STATUS_MS ;
             memset(&pkt, 0, sizeof(pkt)) ;
-            pkt.type = PKT_HEARTBEAT ;
+            pkt.type = PKT_STATUS ;
             pkt.remote_ms = now ;
-            pkt.pitch_cdeg = (int16_t)(pitch_deg * 100) ;
-            pkt.roll_cdeg = (int16_t)(roll_deg * 100) ;
-            HB_RSSI(&pkt) = (int16_t)link_rssi ;
-            HB_RESET(&pkt) = reset_cause ;
-            HB_GAP_MS(&pkt) = (int16_t)(gap > 32767 ? 32767 : gap) ;
-            HB_SEND_FAILS(&pkt) = (uint16_t)packets_failed ;
-            stamp_packet(&pkt) ;
-            send_packet(&pkt) ;
+            STATUS_RESET(&pkt) = reset_cause ;
+            STATUS_WHO_AM_I(&pkt) = (int16_t)(imu_ready ? imu_who_am_i : -1) ;
+            STATUS_ISR_US(&pkt) = (int16_t)(isr_us_last > 32767 ? 32767 : isr_us_last) ;
+            STATUS_TX_DROPPED(&pkt) = (uint16_t)tx_dropped ;
+            if (ble_notify_on) send_event(&pkt) ;
         }
     }
     PT_END(pt) ;
 }
 
-// Debounced serve button, polled every 10 ms. Each press sends PKT_BUTTON
-// (the serve) and asks core 1 to power-cycle the IMU, as in Patrick's
-// standalone build: a press recovers an IMU that has stopped answering. The
-// IMU is out for about 0.4 s, while the serve is in the air.
+// The serve button, polled every 10 ms and debounced (BUTTON_STABLE_POLLS
+// alike). A short press serves when let go; a 5 s hold aligns (tennis_net.h).
+// Patrick's standalone build power-cycled the IMU on every press, to recover
+// one that had stopped answering. The orientation filter stands still while
+// the IMU is out (0.4 s), so any turn then became heading error. Now only
+// ALIGN_IMU_RESTART_MS into a hold, while the racket is held still for the
+// alignment (a press doesn't: the hold covers an IMU that never answered too).
+#define BUTTON_STABLE_POLLS  2
+#define ALIGN_IMU_RESTART_MS 2000
+#define ALIGN_BUZZ_MS        100
 static PT_THREAD (protothread_button(struct pt *pt))
 {
     PT_BEGIN(pt) ;
-    static bool was_pressed = false ;
+    static bool pressed = false, raw_last = false ;
+    static int stable = 0 ;
+    static uint32_t down_ms ;
+    static bool restarted, aligned ;
     while (1) {
         PT_YIELD_usec(10000) ;
-        bool pressed = !gpio_get(SERVE_BUTTON_PIN) ;
-        if (pressed && !was_pressed) {
-            button_event = true ;
-            imu_power_cycle_request = true ;
+        bool raw = !gpio_get(SERVE_BUTTON_PIN) ;
+        stable = raw == raw_last ? stable + 1 : 0 ;
+        raw_last = raw ;
+        uint32_t now = to_ms_since_boot(get_absolute_time()) ;
+        if (stable >= BUTTON_STABLE_POLLS && raw != pressed) {
+            pressed = raw ;
+            if (pressed) {
+                down_ms = now ;
+                restarted = aligned = false ;
+            } else if (now - down_ms < SERVE_PRESS_MAX_MS) {
+                button_event = true ;
+            }
         }
-        was_pressed = pressed ;
+        if (pressed && !restarted && now - down_ms >= ALIGN_IMU_RESTART_MS) {
+            imu_power_cycle_request = true ;
+            restarted = true ;
+        }
+        if (pressed && !aligned && now - down_ms >= ALIGN_PRESS_MS) {
+            aligned = true ;
+            align_event = true ;
+            // "Let go": the console buzzes longer if it aligned
+            gpio_put(HAPTIC_PIN, 1) ;
+            add_alarm_in_ms(ALIGN_BUZZ_MS, haptic_off, NULL, true) ;
+        }
     }
     PT_END(pt) ;
+}
+
+// What imu_init found when the IMU didn't answer, and the likeliest cause
+static void imu_print_check(void)
+{
+    char found[32] = "nothing" ;
+    int n = imu_found_n ;
+    for (int i = 0, len = 0 ; i < n ; i++)
+        len += snprintf(found + len, sizeof(found) - len, "%s0x%02x", i ? " " : "", imu_found[i]) ;
+    const char *why ;
+    if (n < 0)
+        why = "not checked yet" ;
+    else if (imu_pwr_level == 0)
+        why = "GP10 (the IMU's supply) reads low while driven high: shorted or overloaded" ;
+    else if (!imu_sda_up && !imu_scl_up)
+        why = "neither line is pulled up: the breakout has no power (VCC to GP10, GND) or SDA/SCL aren't connected" ;
+    else if (!imu_sda_up)
+        why = "SDA isn't pulled up: the SDA wire (GP8, pin 11) isn't connected to the breakout" ;
+    else if (!imu_scl_up)
+        why = "SCL isn't pulled up: the SCL wire (GP9, pin 12) isn't connected to the breakout" ;
+    else if (imu_bb_swapped > 0)
+        why = "it answers with SDA and SCL swapped: swap the wires on GP8 (pin 11) and GP9 (pin 12)" ;
+    else if (imu_bb_normal > 0)
+        why = "it answers a bit-banged probe but not the I2C peripheral: a firmware problem, tell Claude" ;
+    else if (n > 0)
+        why = "something answers, but not at 0x68: an MPU6050 with AD0 high is at 0x69" ;
+    else if (imu_sda_off || imu_scl_off)
+        why = "the breakout has power (not from GP10: VCC on 3V3?) and both lines reach it, but nothing answers "
+              "either way round: check its GND wire, else the MPU6050 is dead" ;
+    else
+        why = "GP10 powers the breakout and both lines reach it, but nothing answers either way round: "
+              "check its GND wire, else the MPU6050 is dead (try another breakout)" ;
+    printf("P%d IMU check: GP10 %s; SDA %s, SCL %s with GP10 on; SDA %s, SCL %s with it off; I2C scan found %s; "
+           "bit-banged probe 0x68/0x69 as wired %d, swapped %d -> %s\n",
+           PLAYER_ID, imu_pwr_level ? "high" : "LOW",
+           imu_sda_up ? "high" : "low", imu_scl_up ? "high" : "low",
+           imu_sda_off ? "high" : "low", imu_scl_off ? "high" : "low",
+           n > 0 ? found : "nothing", imu_bb_normal, imu_bb_swapped, why) ;
 }
 
 // Orientation printout at 10 Hz, for the week 1 checkoff
@@ -595,28 +798,19 @@ static PT_THREAD (protothread_print(struct pt *pt))
     PT_BEGIN(pt) ;
     static int n = 0 ;
     static uint32_t cycles_seen = 0 ;
-    static int last_link = -100, last_tcpip = -100 ;
-    static uint32_t last_ip = 0, fails_reported = 0 ;
+    static uint32_t fails_reported = 0, dropped_reported = 0 ;
     while (1) {
         PT_YIELD_usec(100000) ;
-        // WiFi events, as they happen (polled at 10 Hz): the radio's join state,
-        // the IP layer's state, and the address
-        int link_now = cyw43_wifi_link_status(&cyw43_state, CYW43_ITF_STA) ;
-        int tcpip_now = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) ;
-        uint32_t ip_now = ip4_addr_get_u32(netif_ip4_addr(netif_default)) ;
-        if (link_now != last_link || tcpip_now != last_tcpip || ip_now != last_ip) {
-            LOG("WiFi radio: %s, IP layer: %s, IP %s, RSSI %ld dBm",
-                wifi_link_name(link_now), tcpip_link_name(tcpip_now), ip4addr_ntoa(netif_ip4_addr(netif_default)),
-                (long)link_rssi) ;
-            last_link = link_now ;
-            last_tcpip = tcpip_now ;
-            last_ip = ip_now ;
-        }
-        // Failed sends, summed up once a second
+        // Refused sends and dropped packets, summed up once a second
         if (n % 10 == 0 && packets_failed != fails_reported) {
-            LOG("%lu sends failed in the last second (last: %d, %s)",
-                (unsigned long)(packets_failed - fails_reported), last_send_err, lwip_err_name(last_send_err)) ;
+            LOG("%lu notifications refused by BTstack in the last second (last error 0x%02x)",
+                (unsigned long)(packets_failed - fails_reported), last_send_err) ;
             fails_reported = packets_failed ;
+        }
+        if (n % 10 == 0 && tx_dropped != dropped_reported) {
+            LOG("%lu packets dropped in the last second (send queue full, or no console connected)",
+                (unsigned long)(tx_dropped - dropped_reported)) ;
+            dropped_reported = tx_dropped ;
         }
         // Report each IMU power cycle once it's done
         if (imu_power_cycles != cycles_seen) {
@@ -624,26 +818,23 @@ static PT_THREAD (protothread_print(struct pt *pt))
             printf("P%d IMU power-cycled: %s (WHO_AM_I %d)\n", PLAYER_ID,
                    imu_ready ? "ready" : "NOT RESPONDING", imu_who_am_i) ;
         }
-        // Once a second, the WiFi link and IMU state (also the first thing to
+        // Once a second, the link and IMU state (also the first thing to
         // check when the console doesn't see this remote)
         if (n++ % 10 == 0) {
-            int link = cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) ;
-            int32_t rssi = 0 ;
-            cyw43_arch_lwip_begin() ;
-            if (cyw43_wifi_get_rssi(&cyw43_state, &rssi) == 0) link_rssi = rssi ;
-            cyw43_arch_lwip_end() ;
-            printf("[%7lu] P%d WiFi %s, RSSI %ld dBm, IP %s, sent %lu packets (%lu failed), "
-                   "longest heartbeat gap %lu ms, IMU ISR max %lu us, IMU %s (WHO_AM_I %d)\n",
+            uint16_t iv = ble_interval ;
+            printf("[%7lu] P%d BLE %s, interval %u.%02u ms, sent %lu (refused %lu, dropped %lu), "
+                   "IMU ISR max %lu us, IMU %s (WHO_AM_I %d)\n",
                    (unsigned long)to_ms_since_boot(get_absolute_time()), PLAYER_ID,
-                   link == CYW43_LINK_UP ? "up" : link == CYW43_LINK_JOIN ? "joined, no IP" :
-                   link == CYW43_LINK_NOIP ? "no IP" : link == CYW43_LINK_BADAUTH ? "bad password" :
-                   link == CYW43_LINK_NONET ? "network not found" : "down",
-                   (long)rssi, ip4addr_ntoa(netif_ip_addr4(netif_default)),
-                   (unsigned long)packets_sent, (unsigned long)packets_failed,
-                   (unsigned long)hb_max_gap_ms, (unsigned long)isr_us_max, imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; serve button retries)",
+                   ble_notify_on ? "connected, sending" : ble_connected ? "connected, notifications off" :
+                   "advertising (no console)",
+                   iv * 125 / 100, 25 * (iv & 3),
+                   (unsigned long)packets_sent, (unsigned long)packets_failed, (unsigned long)tx_dropped,
+                   (unsigned long)isr_us_max,
+                   imu_ready ? "ready" : "NOT RESPONDING (check SDA GP8 / SCL GP9 / VCC GP10 / GND; hold the serve button 2 s to retry)",
                    imu_who_am_i) ;
-            hb_max_gap_ms = 0 ;
+            isr_us_last = isr_us_max ;
             isr_us_max = 0 ;
+            if (!imu_ready) imu_print_check() ;
         }
         // The dashboard plots these itself, so don't flood its log
         if (imu_ready && !dash_streaming) {
@@ -659,7 +850,7 @@ static PT_THREAD (protothread_print(struct pt *pt))
 // ==================================================
 // === IMU dashboard (core 1)
 // ==================================================
-// web/imu.html talks to this over the remote's USB serial port. Lines from
+// The dashboard (web/) talks to this over the remote's USB serial port. Lines from
 // the remote that start with '$' are data; everything else is ordinary
 // printf text, which the page shows as a log:
 //   $I,<tick>,<ax>,<ay>,<az>,<gx>,<gy>,<gz>   low-passed sample; accel in mg,
@@ -829,6 +1020,34 @@ static void i2c_bus_clear(uint sda, uint scl) {
     busy_wait_us(I2C_CLEAR_HALF_PERIOD_US);
 }
 
+// Does anything acknowledge addr (a write) with data on `sda` and clock on
+// `scl`? Open drain by hand: a line is released (input; the breakout's pull-up
+// takes it high) or driven low. 100 kHz.
+static bool i2c_bitbang_probe(uint sda, uint scl, uint8_t addr)
+{
+    const int d = I2C_CLEAR_HALF_PERIOD_US ;
+    gpio_init(sda) ; gpio_init(scl) ;
+    gpio_disable_pulls(sda) ; gpio_disable_pulls(scl) ;
+    gpio_put(sda, 0) ; gpio_put(scl, 0) ;   // output value low; direction does the rest
+    busy_wait_us(d) ;
+    gpio_set_dir(sda, GPIO_OUT) ; busy_wait_us(d) ;   // START: SDA falls with SCL high
+    gpio_set_dir(scl, GPIO_OUT) ; busy_wait_us(d) ;
+    uint8_t byte = (uint8_t)(addr << 1) ;            // write
+    for (int i = 7 ; i >= 0 ; i--) {
+        gpio_set_dir(sda, (byte >> i) & 1 ? GPIO_IN : GPIO_OUT) ; busy_wait_us(d) ;
+        gpio_set_dir(scl, GPIO_IN) ; busy_wait_us(d) ;
+        gpio_set_dir(scl, GPIO_OUT) ; busy_wait_us(d) ;
+    }
+    gpio_set_dir(sda, GPIO_IN) ; busy_wait_us(d) ;   // the ACK bit: the target pulls SDA low
+    gpio_set_dir(scl, GPIO_IN) ; busy_wait_us(d) ;
+    bool ack = !gpio_get(sda) ;
+    gpio_set_dir(scl, GPIO_OUT) ; busy_wait_us(d) ;
+    gpio_set_dir(sda, GPIO_OUT) ; busy_wait_us(d) ;  // STOP: SDA rises with SCL high
+    gpio_set_dir(scl, GPIO_IN) ; busy_wait_us(d) ;
+    gpio_set_dir(sda, GPIO_IN) ; busy_wait_us(d) ;
+    return ack ;
+}
+
 // mpu6050_reset()/read_raw() ignore I2C errors, so ask the chip who it is:
 // a real MPU6050 answers WHO_AM_I (0x75) with 0x68 (clones vary, so any reply
 // counts). Returns the ID, or -1 if nothing answered.
@@ -845,6 +1064,8 @@ static int imu_read_who_am_i(void)
 static void imu_init(void)
 {
     // ################## BEGIN AI-GENERATED CODE ##################
+    imu_found_n = -1 ;
+
     // Free the bus in case the IMU was left mid-transfer by the last reset
     i2c_bus_clear(SDA_PIN, SCL_PIN) ;
     // ################### END AI-GENERATED CODE ###################
@@ -863,7 +1084,43 @@ static void imu_init(void)
     // Only set up an MPU6050 that answers (Patrick's order: check first)
     imu_who_am_i = imu_read_who_am_i() ;
     imu_ready = (imu_who_am_i >= 0) ;
-    if (!imu_ready) return ;
+    if (!imu_ready) {
+        // Is anything on the bus? (an MPU6050 with AD0 high answers at 0x69)
+        int n = 0 ;
+        for (uint8_t addr = 0x08 ; addr < 0x78 ; addr++) {
+            uint8_t b ;
+            if (i2c_read_timeout_us(I2C_CHAN, addr, &b, 1, false, 2000) == 1 && n < IMU_SCAN_MAX)
+                imu_found[n++] = addr ;
+        }
+        imu_found_n = n ;
+
+        // Are the lines wired to a powered breakout, and does GP10 power it?
+        imu_pwr_level = gpio_get(IMU_PWR_PIN) ;   // the pin's real level, not what we drive
+        gpio_init(SDA_PIN) ;
+        gpio_init(SCL_PIN) ;
+        gpio_pull_down(SDA_PIN) ;
+        gpio_pull_down(SCL_PIN) ;
+        sleep_ms(2) ;
+        imu_sda_up = gpio_get(SDA_PIN) ;
+        imu_scl_up = gpio_get(SCL_PIN) ;
+        gpio_put(IMU_PWR_PIN, 0) ;
+        sleep_ms(50) ;
+        imu_sda_off = gpio_get(SDA_PIN) ;
+        imu_scl_off = gpio_get(SCL_PIN) ;
+        gpio_put(IMU_PWR_PIN, 1) ;
+        sleep_ms(IMU_POWER_UP_MS) ;
+
+        // Ask for the MPU6050 by hand, as wired and with SDA/SCL swapped
+        imu_bb_normal = i2c_bitbang_probe(SDA_PIN, SCL_PIN, 0x68) | i2c_bitbang_probe(SDA_PIN, SCL_PIN, 0x69) << 1 ;
+        imu_bb_swapped = i2c_bitbang_probe(SCL_PIN, SDA_PIN, 0x68) | i2c_bitbang_probe(SCL_PIN, SDA_PIN, 0x69) << 1 ;
+
+        // Back to I2C, so the serve button's power cycle starts from the usual state
+        gpio_set_function(SDA_PIN, GPIO_FUNC_I2C) ;
+        gpio_set_function(SCL_PIN, GPIO_FUNC_I2C) ;
+        gpio_pull_up(SDA_PIN) ;
+        gpio_pull_up(SCL_PIN) ;
+        return ;
+    }
     // ################### END AI-GENERATED CODE ###################
 
     // MPU6050 initialization
@@ -936,7 +1193,7 @@ static void imu_power_cycle(void)
 
     // 5. Set it up again, and sample again if it answered. The swing detector
     // starts over: a swing cut off by the power cycle is dropped.
-    swing_state = SWING_IDLE ;
+    swing_detect_init(&swing_det) ;
     accel_mag_g = 0 ;
     imu_init() ;
     if (imu_ready) imu_irq_start() ;
@@ -946,18 +1203,21 @@ static void imu_power_cycle(void)
 
 // Entry point for core 1: the IMU setup and interrupt run here, so a missing
 // or stuck IMU (an I2C call that never returns) can't stop core 0 from
-// joining WiFi and sending heartbeats
+// starting Bluetooth and talking to the console
 void core1_entry() {
     // ################## BEGIN AI-GENERATED CODE ##################
+    // Let core 0 pause this core while it writes flash: BTstack stores its
+    // keys there, and an unpaused core 1 fails an assert that stops core 0
+    flash_safe_execute_core_init() ;
     // main() switched the IMU's supply on; give it time to start
     sleep_ms(IMU_POWER_UP_MS) ;
     imu_filter_init(&imu_f) ;
     imu_init() ;
-    // With no IMU there's nothing to sample. The serve button power-cycles
-    // the IMU and tries again.
+    // With no IMU there's nothing to sample. Holding the serve button 2 s
+    // power-cycles the IMU and tries again.
     if (imu_ready) imu_irq_start() ;
 
-    // Between interrupts, serve the IMU dashboard (web/imu.html)
+    // Between interrupts, serve the IMU dashboard (web/)
     dash_loop() ;
     // ################### END AI-GENERATED CODE ###################
 }
@@ -1011,26 +1271,27 @@ int main() {
     sleep_ms(10) ;
     // start core 1
     // ################## BEGIN AI-GENERATED CODE ##################
-    // Core 1 (IMU and dashboard) starts before WiFi, so the dashboard works on
-    // a remote plugged into the laptop with no console running
+    // Core 1 (IMU and dashboard) starts before Bluetooth, so the dashboard
+    // works on a remote plugged into the laptop with no console running
     // ################### END AI-GENERATED CODE ###################
     multicore_reset_core1();
     multicore_launch_core1(core1_entry);
 
-    // Connect to WiFi (retries until the console's access point is up)
-    connectWifi(country, WIFI_SSID, WIFI_PASSWORD, auth) ;
-
     // ################## BEGIN AI-GENERATED CODE ##################
-    remote_udp_init() ;
-
-    // Swings detected while WiFi was still joining are stale by now
-    tennis_pkt_t stale ;
-    while (queue_try_remove(&swing_queue, &stale)) ;
+    // Bluetooth LE: advertise until the console connects. The protothreads
+    // run meanwhile; swings and presses are dropped until it does.
+    if (cyw43_arch_init()) {
+        printf("CYW43 (radio) init failed\n") ;
+        return 1 ;
+    }
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0) ;
+    ble_init() ;
     // ################### END AI-GENERATED CODE ###################
 
     // start core 0
     // ################## BEGIN AI-GENERATED CODE ##################
     pt_add_thread(protothread_send) ;
+    pt_add_thread(protothread_led) ;
     pt_add_thread(protothread_button) ;
     pt_add_thread(protothread_print) ;
     // ################### END AI-GENERATED CODE ###################

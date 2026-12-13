@@ -71,6 +71,16 @@ int main(void)
     uint16_t flags = imu_filter_take_flags(&f, &maxg);
     CHECK((flags & POSE_BIAS_VALID) && (flags & POSE_STILL) && !(flags & POSE_ACCEL_GATED), "still flags %#x", flags);
 
+    // An uncalibrated accelerometer reading 1.175 g lying still (P1's, raw):
+    // the gyro still says still, so the bias is measured
+    imu_filter_init(&f);
+    feed(&f, 1.5f, 0.05f, 0.086f, -1.171f, 0, 0, 0);
+    CHECK(f.bias_valid, "no bias at |a| 1.175 g");
+    // ...but not while it's swinging (several g)
+    imu_filter_init(&f);
+    feed(&f, 1.5f, 0, 0, 1.4f, 0, 0, 0);
+    CHECK(!f.bias_valid, "bias measured at |a| 1.4 g");
+
     // 90 deg/s about z for 1 s turns the heading 90 degrees
     float h0 = heading_deg(f.q);
     feed(&f, 1.0f, 0, 0, 1, 0, 0, 90);

@@ -2,7 +2,7 @@
  * ECE 5730 Final Project: draws the game on VGA. See render.h.
  *
  * A perspective camera behind the near baseline (the original console's
- * view), following web/src/scene/index.ts: it eases back if the near player
+ * view), as the former web app's Three.js scene did: it eases back if the near player
  * backs up, and tilts up so the far player's head stays on screen. Objects
  * are drawn back to front (painter's algorithm): court, shadows, everything
  * beyond the net, the net, everything in front of it, then the HUD.
@@ -23,10 +23,10 @@ code of the original console (draw_court(), draw_net(), draw_ball()).
 // ################## BEGIN AI-GENERATED CODE ##################
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include "VGA/vga16_graphics_v3.h"
 #include "pose.h"
 #include "render.h"
-#include "tennis_net.h"   // TENNIS_SSID
 
 #define SCREEN_W  640
 #define SCREEN_H  480
@@ -78,6 +78,28 @@ static float vfov_half_deg;
 // the last planned contact as stroke angles, kept for the follow-through
 static float grip_side[2] = { 1, 1 };
 static angles_t contact_angles[2] = { { 90, 0 }, { 90, 0 } };
+// Each player's last hit seen (sim_t.last_hit_ms): on a new one, the stroke
+// re-aims at where the ball actually turned around (sim_t.hit_ball)
+static double seen_hit_ms[2] = { -INFINITY, -INFINITY };
+// Per player: how much the remote's racket is swinging (0..1, from its turn
+// rate against HIT_MIN_DPS): up at once, down over SWING_LEVEL_TAU_S
+static float swing_level[2];
+// The rackets as last drawn, and how much of each was the remote's (render_last_racket)
+static racket_pose_t drawn_racket[2];
+static float drawn_weight[2];
+
+// The racket assist. Within ASSIST_HOLD_S of the planned contact or a hit
+// (fading out over ASSIST_FADE_S beyond), the drawn racket gives way to the
+// stroke that meets the ball: fully after a hit, and before it as much as the
+// remote's racket is swinging. A racket held still stays the remote's, so a
+// ball that's let go passes it by.
+#define ASSIST_HOLD_S      0.08f
+#define ASSIST_FADE_S      0.15f
+#define SWING_LEVEL_TAU_S  0.15f
+// Strings to the shot: just after a hit (with the assist's hold and fade),
+// the drawn racket turns about the middle of its strings, which stay on the
+// ball, so the strings face where the ball went. Up to this much.
+#define STRINGS_TURN_MAX_DEG 35.0f
 
 typedef struct { float x, y; } spt_t;   // screen point (pixels, floats for sub-pixel fills)
 
@@ -309,6 +331,31 @@ static racket_pose_t blend_racket(racket_pose_t r, vec3_t center, const racket_o
     return r;
 }
 
+// Turn racket r by `turn` (radians, about the vertical) about the middle of its strings
+static racket_pose_t turn_about_head(racket_pose_t r, float turn)
+{
+    float L = (HANDLE_L + HEAD_L / 2) * RACKET_DRAW_SCALE;
+    vec3_t head = add_scaled(r.grip, r.dir, L);
+    float c = cosf(turn), sn = sinf(turn);
+    r.dir = v3(r.dir.x * c - r.dir.y * sn, r.dir.x * sn + r.dir.y * c, r.dir.z);
+    r.normal = v3(r.normal.x * c - r.normal.y * sn, r.normal.x * sn + r.normal.y * c, r.normal.z);
+    r.grip = add_scaled(head, r.dir, -L);
+    return r;
+}
+
+// How far (radians, about the vertical) racket r's strings are from facing
+// the ball's flight; 0 if either is near vertical
+static float turn_to_shot(int p, racket_pose_t r, vec3_t vel)
+{
+    float nx = r.normal.x, ny = r.normal.y;
+    // The face toward the net
+    if (ny * facing(p) < 0) { nx = -nx; ny = -ny; }
+    if (hypotf(nx, ny) < 0.3f || hypotf(vel.x, vel.y) < 1) return 0;
+    float turn = atan2f(nx * vel.y - ny * vel.x, nx * vel.x + ny * vel.y);
+    float max = STRINGS_TURN_MAX_DEG * DEG;
+    return turn > max ? max : (turn < -max ? -max : turn);
+}
+
 static racket_pose_t player_racket(const sim_t *s, int p, const racket_override_t *o, float dt_s)
 {
     const mover_t *m = &s->players[p];
@@ -320,11 +367,36 @@ static racket_pose_t player_racket(const sim_t *s, int p, const racket_override_
         vec3_t c = v3(s->plans[p].x, s->plans[p].y, s->plans[p].z);
         contact_angles[p] = angles_to(p, center, c, side);
     }
+    // Just hit: meet the ball where it turned around (a late hit is past the
+    // planned contact), and follow through from there
+    if (s->last_hit_ms[p] != seen_hit_ms[p]) {
+        seen_hit_ms[p] = s->last_hit_ms[p];
+        if (!s->has_plan[p]) contact_angles[p] = angles_to(p, center, s->hit_ball[p], side);
+    }
     float tau;
     bool has_tau = sim_swing_tau(s, p, &tau);
     angles_t a = swing_angles(has_tau, tau, contact_angles[p], s->volley_stroke[p]);
     racket_pose_t r = racket_pose(p, center, grip_side[p], a);
-    return o && o->weight > 0 ? blend_racket(r, center, o) : r;
+    drawn_weight[p] = 0;
+    // tau: from the planned contact while receiving, else since their last hit
+    float near = has_tau ? 1 - (fabsf(tau) - ASSIST_HOLD_S) / ASSIST_FADE_S : 0;
+    if (near < 0) near = 0;
+    if (near > 1) near = 1;
+    bool hit = !s->has_plan[p] && has_tau && tau >= 0;
+    // Just hit, and the ball still on that shot: strings toward it
+    float turn_w = hit && s->last_hitter == p ? near : 0;
+    if (!o || o->weight <= 0) return turn_w > 0 ? turn_about_head(r, turn_w * turn_to_shot(p, r, s->vel)) : r;
+
+    float level = o->speed_dps / HIT_MIN_DPS;
+    if (level > 1) level = 1;
+    if (level >= swing_level[p]) swing_level[p] = level;
+    else swing_level[p] += (level - swing_level[p]) * (1 - expf(-dt_s / SWING_LEVEL_TAU_S));
+    float assist = near * (hit ? 1 : swing_level[p]);
+    racket_override_t held = *o;
+    held.weight = o->weight * (1 - assist);
+    drawn_weight[p] = held.weight;
+    if (held.weight > 0) r = blend_racket(r, center, &held);
+    return turn_w > 0 ? turn_about_head(r, turn_w * turn_to_shot(p, r, s->vel)) : r;
 }
 
 static void draw_player(const sim_t *s, int p, const racket_pose_t *r)
@@ -360,7 +432,7 @@ static void draw_ball_shadow(const vec3_t *b)
 // ==================================================
 static void draw_hud(const sim_t *s, const hud_status_t *h)
 {
-    static char text[48];
+    static char text[64];
     // Score box, top left, clear of the far baseline
     fillRect(6, 6, 132, 42, BLACK);
     drawRect(6, 6, 132, 42, WHITE);
@@ -370,23 +442,56 @@ static void draw_hud(const sim_t *s, const hud_status_t *h)
                  h->connected[p] ? "remote" : "auto");
         drawTextVGA437(12, 10 + 18 * p, text, p == 0 ? PINK : YELLOW, BLACK);
     }
-    // Last swing strengths, bottom left
-    snprintf(text, sizeof(text), "swing P1 %4d  P2 %4d dps", h->last_swing_dps[0], h->last_swing_dps[1]);
+    // Each player's last swing, bottom left: strength, and whether it hit or
+    // how early or late it was
+    char swing[2][32];
+    for (int p = 0; p < 2; p++) {
+        static const char *word[] = { "no ball", "serve", "HIT", "early", "late" };
+        swing_result_t r = h->last_result[p];
+        // Peak |a| in g, one decimal (integer maths: no float printf)
+        int mg = h->last_swing_mg[p];
+        if (!h->swung[p])
+            snprintf(swing[p], sizeof(swing[p]), "-");
+        else if (h->from_racket[p] && h->face_deg[p] != HUD_NO_FACE)
+            // The racket stream: turn rate, result, timing, face
+            snprintf(swing[p], sizeof(swing[p]), "%d %s %+dms f%+d", h->racket_dps[p], word[r],
+                     h->last_timing_ms[p], h->face_deg[p]);
+        else if (h->from_racket[p])
+            snprintf(swing[p], sizeof(swing[p]), "%d %s %+dms", h->racket_dps[p], word[r], h->last_timing_ms[p]);
+        else if (r == SWING_HIT || r == SWING_EARLY || r == SWING_LATE)
+            snprintf(swing[p], sizeof(swing[p]), "%d %d.%dg %s %+d ms", h->last_swing_dps[p], mg / 1000,
+                     (mg % 1000) / 100, word[r], h->last_timing_ms[p]);
+        else
+            snprintf(swing[p], sizeof(swing[p]), "%d %d.%dg %s", h->last_swing_dps[p], mg / 1000, (mg % 1000) / 100,
+                     word[r]);
+    }
+    snprintf(text, sizeof(text), "P1 %s  P2 %s", swing[0], swing[1]);
     drawTextGLCD(8, SCREEN_H - 12, text, WHITE, SURROUND_COLOR);
 
     // Prompt for a remote-controlled server, and who won the point: top, right
     // of the score box, above the far player
     if (s->state == GS_SERVE_WAIT && h->connected[s->server]) {
-        snprintf(text, sizeof(text), "P%d: point at the screen, press serve", s->server + 1);
+        snprintf(text, sizeof(text), "P%d: press to serve", s->server + 1);
         drawTextVGA437(148, 10, text, WHITE, BLACK);
     } else if (s->state == GS_POINT_OVER && s->last_winner >= 0) {
         snprintf(text, sizeof(text), "Point P%d", s->last_winner + 1);
         drawTextArial24(148, 8, text, WHITE, SURROUND_COLOR);
     }
 
-    // Who has joined the access point, bottom right
-    int len = snprintf(text, sizeof(text), "%d station%s on %s", h->stations, h->stations == 1 ? "" : "s",
-                       TENNIS_SSID);
+    // How to align, between points while anyone's remote is connected (text
+    // is opaque: not over a rally); an alignment's result for a few seconds
+    const char *line = h->notice ? h->notice
+                     : (s->state == GS_SERVE_WAIT && (h->connected[0] || h->connected[1]))
+                           ? "point racket at screen, hold serve 5 s: align"
+                           : NULL;
+    if (line) {
+        int n = (int)strlen(line);
+        drawTextGLCD((SCREEN_W - 6 * n) / 2 & ~1, SCREEN_H - 26, (char *)line, h->notice ? YELLOW : LIGHT_BLUE,
+                     SURROUND_COLOR);
+    }
+
+    // Each remote's Bluetooth link, bottom right
+    int len = snprintf(text, sizeof(text), "P1 %s  P2 %s", h->link[0], h->link[1]);
     drawTextGLCD((SCREEN_W - 8 - 6 * len) & ~1, SCREEN_H - 12, text, LIGHT_BLUE, SURROUND_COLOR);
 }
 
@@ -412,21 +517,26 @@ void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t
     cam_sin = sinf(cam_tilt * DEG);
 
     racket_pose_t rackets[2];
-    for (int p = 0; p < 2; p++) rackets[p] = player_racket(s, p, rackets_in ? &rackets_in[p] : NULL, dt_s);
+    for (int p = 0; p < 2; p++) {
+        rackets[p] = player_racket(s, p, rackets_in ? &rackets_in[p] : NULL, dt_s);
+        drawn_racket[p] = rackets[p];
+    }
 
     // Every frame starts blank
     clearLowFrame(0, SURROUND_COLOR);
     draw_court();
     for (int p = 0; p < 2; p++) draw_ground_disc(s->players[p].x, s->players[p].y, BODY_R * 0.9f, SHADOW_COLOR);
-    draw_ball_shadow(&s->ball);
+    // The ball as drawn: after a late hit it glides onto its new path
+    vec3_t ball = sim_ball_drawn(s);
+    draw_ball_shadow(&ball);
 
     // Players and the ball, back to front; the net between the two halves
     drawable_t items[3] = {
         { depth_of(body_center(s->players[0].x, s->players[0].y)), 0, 0 },
         { depth_of(body_center(s->players[1].x, s->players[1].y)), 0, 1 },
-        { depth_of(s->ball), 1, 0 },
+        { depth_of(ball), 1, 0 },
     };
-    bool far_side[3] = { s->players[0].y > NET_Y, s->players[1].y > NET_Y, s->ball.y > NET_Y };
+    bool far_side[3] = { s->players[0].y > NET_Y, s->players[1].y > NET_Y, ball.y > NET_Y };
     int order[3] = { 0, 1, 2 };
     for (int i = 0; i < 3; i++) for (int j = i + 1; j < 3; j++) {
         // Far side first, then by depth, farthest first
@@ -439,10 +549,17 @@ void render_frame(const sim_t *s, const hud_status_t *h, const racket_override_t
         int it = order[i];
         if (!far_side[it] && !net_drawn) { draw_net(); net_drawn = true; }
         if (items[it].kind == 0) draw_player(s, items[it].p, &rackets[items[it].p]);
-        else draw_ball(&s->ball);
+        else draw_ball(&ball);
     }
     if (!net_drawn) draw_net();
 
     draw_hud(s, h);
+}
+
+void render_last_racket(int p, racket_pose_t *r, vec3_t *head, float *remote_weight)
+{
+    *r = drawn_racket[p];
+    *head = add_scaled(r->grip, r->dir, (HANDLE_L + HEAD_L / 2) * RACKET_DRAW_SCALE);
+    *remote_weight = drawn_weight[p];
 }
 // ################### END AI-GENERATED CODE ###################
