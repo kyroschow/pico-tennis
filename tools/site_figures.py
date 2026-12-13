@@ -16,7 +16,6 @@ frames.z. Make the runs first (from the repository root; a few minutes):
     EMU_CFLAGS="$LIN" firmware/test/run.sh emu build/emu/angle_map_g024 duration=700 aim_alt=1 per_side=1 frames=0 face=0 timing=$T
     firmware/test/run.sh emu build/emu/play_default duration=120 aim_alt=1 per_side=1 timing=$H
     EMU_CFLAGS="$LIN" firmware/test/run.sh emu build/emu/play_linear duration=120 aim_alt=1 per_side=1 timing=$H
-    EMU_CFLAGS="-DSPLIT_VIEW=0" firmware/test/run.sh emu build/emu/play_single duration=120 aim_alt=1 per_side=1 timing=$H
     firmware/test/run.sh emu build/emu/sweep_timing duration=100 aim_alt=1 per_side=1 timing=-140,-100,-70,-40,-20,0,20,40,70,100 face=0
     firmware/test/run.sh emu build/emu/power duration=40 peak=550,800,1100,1500 timing=0 frames=0
 
@@ -531,9 +530,10 @@ def fig_camera():
     sx, ox, oy = 24.0, 200, 570            # px per m, world y = 0 at ox, the ground at oy
     X = lambda y: ox + y * sx
     Z = lambda z: oy - z * sx
-    look = {"split": ("s1", "f1", "Split screen (each half 320×480)"), "single": ("s2", "f2", "Single view (640×480)")}
-    P = [txt(20, 26, "The cameras (render.c), side view to scale; P2's view is the same camera turned 180°", "t1 big")]
-    for i, name in enumerate(("split", "single")):
+    look = {"split": ("s1", "f1", "Each player's camera (one half, 320×480)")}
+    P = [txt(20, 26, "The split-screen camera (render.c), side view to scale; P2's is the same camera turned 180°",
+             "t1 big")]
+    for i, name in enumerate(("split",)):
         k, (cls, fcls, title) = cams[name], look[name]
         half = math.degrees(math.atan(240 / k["FOCAL"]))
         near = k["CAM_Y"] + k["CAM_Z"] / math.tan(math.radians(k["CAM_TILT_DEG"] + half))
@@ -544,11 +544,12 @@ def fig_camera():
                                  f"{k['CAM_TILT_DEG']:g}° down, f = {k['FOCAL']:g} px", "t2 small"))
         P.append(txt(42, y + 32, f"sees ±{half:.1f}° vertically: the ground from {near:.1f} m to past the far "
                                  "baseline", "t2 small"))
-    fy = 186
+    fy = 120
     P.append(txt(20, fy, "Projection (project()): depth d and height up in the camera's frame, tilt θ", "t1 small"))
     P.append(txt(20, fy + 18, "d = Δy cos θ − Δz sin θ        up = Δy sin θ + Δz cos θ", "t2 small"))
     P.append(txt(20, fy + 36, "x_s = x0 + w/2 + f · x / d        y_s = 240 − f · up / d", "t2 small"))
-    P.append(txt(20, fy + 54, "x0, w: the view's columns (P1 0 and 320 split, 0 and 640 single)", "t2 small"))
+    P.append(txt(20, fy + 54, "x0, w: the half's columns (P1 0 and 320, P2 320 and 320)", "t2 small"))
+    P.append(txt(20, fy + 72, "P2's view first turns the court 180°: x → −x, y → 23.77 m − y", "t2 small"))
     # Side view
     P.append(f'<line class="axis" x1="{X(-8):.1f}" x2="{X(CL + 4):.1f}" y1="{oy}" y2="{oy}" stroke-width="2"/>')
     P.append(f'<rect class="court" x="{X(0):.1f}" y="{oy - 3}" width="{CL * sx:.1f}" height="6"/>')
@@ -559,7 +560,7 @@ def fig_camera():
         P.append(txt(X(y), oy + 34, f"{y} m", "t2 small", "middle"))
     for y in (0, CL):
         P.append(f'<circle cx="{X(y):.1f}" cy="{Z(0.75):.1f}" r="{0.45 * sx:.1f}" class="f2" opacity="0.5"/>')
-    for name in ("split", "single"):
+    for name in ("split",):
         k, (cls, fcls, _) = cams[name], look[name]
         cy, cz, tilt, f = k["CAM_Y"], k["CAM_Z"], k["CAM_TILT_DEG"], k["FOCAL"]
         half = math.degrees(math.atan(240 / f))
@@ -581,9 +582,9 @@ def fig_camera():
         d = dy * math.cos(th) - dz * math.sin(th)
         up = dy * math.sin(th) + dz * math.cos(th)
         return k["FOCAL"] * x / d, 240 - k["FOCAL"] * up / d, d
-    sc = 0.36
-    ix = w - 20 - sc * 960 - 16
-    for name, sw in (("split", 320), ("single", 640)):
+    sc = 0.5
+    ix = w - 20 - sc * 320
+    for name, sw in (("split", 320),):
         k, (cls, fcls, _) = cams[name], look[name]
         iw, ih, iy = sw * sc, 480 * sc, 44
         P.append(f'<rect class="box" x="{ix:.1f}" y="{iy}" width="{iw:.1f}" height="{ih:.1f}" stroke-width="1"/>')
@@ -604,10 +605,10 @@ def fig_camera():
             px_, py_, d = pr(0, yy, 0.75)
             P.append(f'<circle cx="{px_:.1f}" cy="{py_:.1f}" r="{0.45 * k["FOCAL"] / d:.1f}" class="f2"/>')
         P.append("</svg>")
-        P.append(txt(ix + iw / 2, iy + ih + 16, "split: P1's half" if name == "split" else "single view",
+        P.append(txt(ix + iw / 2, iy + ih + 16, "P1's half, as drawn",
                      "t2 small", "middle"))
         ix += iw + 16
-    svg_out("camera.svg", w, h, "The two camera set-ups: split screen and the single full-width view", P)
+    svg_out("camera.svg", w, h, "The split-screen camera and its projection", P)
 
 
 # ---------------------------------------------------------------- calibration
@@ -726,12 +727,7 @@ def fig_frames():
         return min(range(len(fr)), key=lambda i: abs(fr[i].sim_t - ms))
     i0 = at(j.shot_t)
     png("screen.png", 640, 480, get(max(0, i0 - 3)))
-    # The same moment in the single full-width view (the same game: SPLIT_VIEW only changes the drawing)
-    ts, get_s = frames("play_single")
-    fs = rows(ts, "frame")
-    k = min(range(len(fs)), key=lambda i: abs(fs[i].sim_t - fr[max(0, i0 - 3)].sim_t))
-    png("screen_single.png", 640, 480, get_s(k))
-    # The strip: P1 around the hit, frames every ~33 ms, from P1's view (split screen: the left half)
+    # The strip: P1 around the hit, frames every ~17 ms, from P1's view (split screen: the left half)
     idx = [i0 - 2, i0 - 1, i0, i0 + 1, i0 + 2, i0 + 4]
     f0 = get(i0)
     # Split screen draws a black divider down columns 319-320
