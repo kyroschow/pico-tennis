@@ -18,36 +18,16 @@ import base64
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # emu_common, also under python3 -I
+from emu_common import THEME_CSS  # noqa: E402
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>pico-tennis emulator</title>
 <style>
-.viz-root {
-  color-scheme: light;
-  --surface-0: #f6f6f6; --surface-1: #ffffff; --grid: #e6e6e6; --rule: #c9c9c9;
-  --text-primary: #191919; --text-secondary: #666666;
-  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
-  --shade: rgba(37,125,224,0.10); --row-hi: #eef4fc;
-}
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .viz-root {
-    color-scheme: dark;
-    --surface-0: #111111; --surface-1: #191919; --grid: #2a2a2a; --rule: #444444;
-    --text-primary: #efefef; --text-secondary: #9c9c9c;
-    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
-    --shade: rgba(51,140,237,0.16); --row-hi: #1f2a38;
-  }
-}
-:root[data-theme="dark"] .viz-root {
-  color-scheme: dark;
-  --surface-0: #111111; --surface-1: #191919; --grid: #2a2a2a; --rule: #444444;
-  --text-primary: #efefef; --text-secondary: #9c9c9c;
-  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
-  --shade: rgba(51,140,237,0.16); --row-hi: #1f2a38;
-}
-body { margin: 0; }
+__THEME__
 .viz-root { background: var(--surface-0); color: var(--text-primary); font: 13px/1.4 -apple-system, system-ui, sans-serif;
   min-height: 100vh; padding: 12px 16px; box-sizing: border-box; }
 h1 { font-size: 16px; margin: 0 0 4px; }
@@ -383,7 +363,7 @@ def main():
         frames = base64.b64encode(f.read()).decode()
     out = os.path.join(d, "index.html")
     with open(out, "w") as f:
-        f.write(PAGE.replace("__TRACE__", trace).replace("__FRAMES__", frames))
+        f.write(PAGE.replace("__THEME__", THEME_CSS).replace("__TRACE__", trace).replace("__FRAMES__", frames))
     print(f"emu_view: {out} ({os.path.getsize(out) / 1e6:.1f} MB)")
 
 

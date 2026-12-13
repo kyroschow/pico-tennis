@@ -271,9 +271,7 @@ static void judge(sim_t *s, int p, float age_ms, game_event_t *e, float *timing,
 
 // Player p returns the ball: strength (0..1) sets depth and pace, right_deg
 // the direction. It leaves from where the ball is drawn now, so it turns
-// around where the player sees it. (Playing it from where the ball was at the
-// swing's moment and fast-forwarding made it jump by the ball's speed both
-// ways times the swing's delay, about 2 m for 60 ms.)
+// around where the player sees it.
 static void return_shot(sim_t *s, int p, float strength, float right_deg, bool volley)
 {
     s->ball = sim_ball_drawn(s);
@@ -293,20 +291,21 @@ static void return_shot(sim_t *s, int p, float strength, float right_deg, bool v
     hit_toward_opponent(s, p, strength, aim_x, volley ? VOLLEY_PACE : 1);
 }
 
-// Start player p's judging record (sim_judge_t)
-static void judge_begin(sim_t *s, int p, bool from_racket, bool predicted, double moment_ms, float speed_dps,
-                        float face_deg)
+// Start player p's judging record (sim_judge_t) for swing event e
+static void judge_begin(sim_t *s, int p, const game_event_t *e, bool predicted, double moment_ms)
 {
     sim_judge_t *j = &s->judge[p];
     memset(j, 0, sizeof(*j));
     j->valid = true;
     j->at_ms = s->time_ms;
-    j->from_racket = from_racket;
+    j->from_racket = e->from_racket;
+    j->result = e->result;
+    j->timing_ms = e->timing_ms;
     j->predicted = predicted;
     j->moment_ms = moment_ms;
     j->contact_ms = s->has_plan[p] ? s->contact_at_ms[p] : NAN;
-    j->speed_dps = speed_dps;
-    j->face_deg = face_deg;
+    j->speed_dps = e->peak_dps;
+    j->face_deg = e->face_deg;
     j->past_m = j->land_x = j->land_y = j->right_deg = NAN;
     j->shot_ms = NAN;
 }
@@ -346,11 +345,7 @@ swing_result_t sim_on_swing(sim_t *s, int p, float peak_dps, float aim_dps, floa
     judge(s, p, age_ms, &e, &timing, &volley);
     if (e.result == SWING_HIT && !in_reach(s, p)) e.result = SWING_LATE;   // the ball's gone past the racket
     emit(s, e);
-    if (e.result != SWING_NO_BALL) {
-        judge_begin(s, p, false, false, s->time_ms - age_ms, peak_dps, NAN);
-        s->judge[p].result = e.result;
-        s->judge[p].timing_ms = e.timing_ms;
-    }
+    if (e.result != SWING_NO_BALL) judge_begin(s, p, &e, false, s->time_ms - age_ms);
     if (e.result != SWING_HIT) return e.result;
     // Strength sets depth and pace; the twist (gyro X) and the timing the direction
     float strength = clampf((fabsf(peak_dps) - SWING_SLOW_DPS) / (SWING_FAST_DPS - SWING_SLOW_DPS), 0, 1);
@@ -404,15 +399,17 @@ static void racket_whiff(sim_t *s, int r, double c, double window)
     game_event_t e = { EV_SWING, r, false, q->speed_dps, 0, q == early ? SWING_EARLY : SWING_LATE,
                        (float)(q->t_ms - s->contact_at_ms[r]), true, q->face_deg };
     emit(s, e);
-    judge_begin(s, r, true, false, q->t_ms, q->speed_dps, q->face_deg);
-    s->judge[r].result = e.result;
-    s->judge[r].timing_ms = e.timing_ms;
+    judge_begin(s, r, &e, false, q->t_ms);
 }
 
-// Judge receiver r's shot from their racket stream, once the samples reach
-// past the planned contact. The hit is at the sample nearest the contact
-// (the window's center) at which the racket turns at least HIT_MIN_DPS: the
-// last one up to it, else the first after it, within the window.
+// Judge receiver r's shot from their racket stream. The hit is at the sample
+// nearest the planned contact (the window's center) at which the racket turns
+// at least HIT_MIN_DPS: the last one up to it, else the first after it, within
+// the window. A swing that's over before the contact hits from its tail, one
+// that starts after it from its start: either way slower than at its peak, and
+// with the face pulled or pushed (it turns ~10 degrees per 10 ms at 1000 deg/s),
+// so timing matters on its own. Power is the turn rate then; direction the face
+// then, plus a little timing (game_const.h).
 static void racket_judge(sim_t *s, int r)
 {
     if (!s->has_plan[r] || s->judged_contact_ms[r] == s->contact_at_ms[r]) return;
@@ -467,9 +464,7 @@ static void racket_judge(sim_t *s, int r)
     judge(s, r, (float)(s->time_ms - hit->t_ms), &e, &timing, &volley);
     if (e.result == SWING_HIT && !in_reach(s, r)) e.result = SWING_LATE;   // the ball's gone past the racket
     emit(s, e);
-    judge_begin(s, r, true, hit == &predicted, hit->t_ms, hit->speed_dps, hit->face_deg);
-    s->judge[r].result = e.result;
-    s->judge[r].timing_ms = e.timing_ms;
+    judge_begin(s, r, &e, hit == &predicted, hit->t_ms);
     if (e.result != SWING_HIT) return;
     float strength = clampf((hit->speed_dps - RACKET_SLOW_DPS) / (RACKET_FAST_DPS - RACKET_SLOW_DPS), 0, 1);
     // Where the strings face, and (a little) how early or late: early pulls a

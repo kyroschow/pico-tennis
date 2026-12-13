@@ -86,9 +86,9 @@ typedef struct __attribute__((packed)) {
     uint8_t  seq;          // increments per packet, to spot drops
     uint32_t remote_ms;    // sender's clock (ms since boot) when the event happened
     int16_t  peak_dps;     // SWING: strength, the peak |accel| mapped onto 300..1500 deg/s
-                           // (remote.c, detect_swing), the scale the game expects
+                           // (swing_detect.c), the scale the game expects
     uint16_t duration_ms;  // SWING: time from the start threshold until it was sent (the peak is over). HAPTIC: buzz length
-    int16_t  pitch_cdeg;   // orientation at the event, hundredths of a degree
+    int16_t  pitch_cdeg;   // per type: SWING_AGE_MS for a SWING; the POSE quaternion (below)
     int16_t  roll_cdeg;
     int16_t  aim_dps;      // SWING: gyro X at the peak |accel|, deg/s; + = left, - = right
     uint16_t peak_mg;      // SWING: peak |accel|, milli-g

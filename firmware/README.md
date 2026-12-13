@@ -299,6 +299,10 @@ EMU_CFLAGS="-DFACE_AIM_GAIN=0.5f -DFACE_MAX_DEG=40.0f -DFACE_CURVE_K=1.0f" firmw
 where the returns land, a rally with the same swings, and the numbers):
 `python3 tools/emu_compare.py build/emu/compare.html "<label>|<map_dir>|<rally_dir>" ...`.
 
+Each run's `trace.json` names its columns (the `*_COLS` lists in `emu.c`), and
+the page tools read them by name through `tools/emu_common.py` (with the
+shared colours). Traces from before the names were added need a fresh run.
+
 ## First things to tune
 
 Returns are judged from the racket stream (`game/game_const.h`, "The racket

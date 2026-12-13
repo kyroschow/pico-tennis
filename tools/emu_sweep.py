@@ -15,17 +15,13 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # emu_common, also under python3 -I
+from emu_common import THEME_CSS, RESULTS, load, judged_swings, is_hit, page_link  # noqa: E402
+
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>pico-tennis: return sweeps</title>
 <style>
-.viz-root { color-scheme: light; --surface-0:#f6f6f6; --surface-1:#ffffff; --grid:#e6e6e6; --rule:#c9c9c9;
-  --text-primary:#191919; --text-secondary:#666666; --series-1:#257de0; --series-2:#f47230; --band:rgba(236,70,71,0.08); }
-@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .viz-root { color-scheme: dark;
-  --surface-0:#111111; --surface-1:#191919; --grid:#2a2a2a; --rule:#444444; --text-primary:#efefef; --text-secondary:#9c9c9c;
-  --series-1:#338ced; --series-2:#e76624; --band:rgba(235,98,99,0.12); } }
-:root[data-theme="dark"] .viz-root { color-scheme: dark; --surface-0:#111111; --surface-1:#191919; --grid:#2a2a2a;
-  --rule:#444444; --text-primary:#efefef; --text-secondary:#9c9c9c; --series-1:#338ced; --series-2:#e76624; --band:rgba(235,98,99,0.12); }
-body { margin: 0; }
+__THEME__
 .viz-root { background: var(--surface-0); color: var(--text-primary); font: 13px/1.45 -apple-system, system-ui, sans-serif; padding: 14px 18px; min-height: 100vh; box-sizing: border-box; }
 h1 { font-size: 17px; margin: 0 0 4px; } h2 { font-size: 14px; margin: 18px 0 4px; }
 p { margin: 2px 0 8px; color: var(--text-secondary); max-width: 980px; }
@@ -112,32 +108,20 @@ RUNS.forEach(run => {
 </script></body></html>
 """
 
-RES = ["no ball", "serve", "hit", "early", "late"]
-
-
-def rows(t, k):
-    w, v = t[k]["w"], t[k]["v"]
-    return [v[i:i + w] for i in range(0, len(v), w)]
-
-
 def run_points(d):
-    t = json.load(open(os.path.join(d, "trace.json")))
+    t = load(d)
     p = t["params"]
     by_timing = len(p["timing"]) > 1
     pts = []
-    for j in rows(t, "judges"):
-        s = [x for x in rows(t, "swings") if abs(x[5] - j[2]) < 1]
-        if not s:
-            continue
-        s = s[0]
-        hit = int(j[3]) == 2
-        r = lambda v, n=1: None if v is None else round(v, n)
+    r = lambda v, n=1: None if v is None else round(v, n)
+    for j, s in judged_swings(t):
+        hit = is_hit(j)
         pts.append({
-            "x": round(s[1] - s[5]) if by_timing else round(s[3]),
-            "side": "F" if s[4] > 0 else "B",
-            "hit": hit, "result": RES[int(j[3])],
-            "face_hit": r(j[8], 0), "angle": r(j[10]) if hit else None, "land": r(j[14], 2) if hit else None,
-            "dist": r(j[16], 2) if hit else None,
+            "x": round(s.peak_t - s.contact) if by_timing else round(s.face),
+            "side": "F" if s.side > 0 else "B",
+            "hit": hit, "result": RESULTS[int(j.result)],
+            "face_hit": r(j.face, 0), "angle": r(j.right) if hit else None, "land": r(j.land_x, 2) if hit else None,
+            "dist": r(j.head_dist, 2) if hit else None,
         })
     if by_timing:
         title, xl = "Timing sweep (strings square at the swing's peak)", "Swing peak vs contact (ms)"
@@ -158,10 +142,10 @@ def main():
     runs = []
     for d in sys.argv[2:]:
         r = run_points(d)
-        r["page"] = os.path.relpath(os.path.join(d, "index.html"), os.path.dirname(os.path.abspath(out)))
+        r["page"] = page_link(d, out)
         runs.append(r)
     with open(out, "w") as f:
-        f.write(PAGE.replace("__DATA__", json.dumps(runs).replace("</", "<\\/")))
+        f.write(PAGE.replace("__THEME__", THEME_CSS).replace("__DATA__", json.dumps(runs).replace("</", "<\\/")))
     print(f"emu_sweep: {out}")
 
 

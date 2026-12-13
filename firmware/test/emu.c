@@ -286,32 +286,42 @@ static void push(buf_t *b, double x)
 }
 static void push_row(buf_t *b, int n, const double *row) { for (int i = 0; i < n; i++) push(b, row[i]); }
 
-// 1 kHz IMU, decimated to 500 Hz: t, true |w|, measured |a|, true face, detector state, stuck
+// Each table: its column names (trace.json carries them, for the tools)
+// 1 kHz IMU, decimated to 500 Hz; stuck: the IMU is stuck then
+#define IMU_COLS "t,true_dps,accel_g,true_face,det_state,stuck"
 #define IMU_W 6
 static buf_t tr_imu;
-// Poses as received: arrive, remote sample t (console clock), flags, max gyro, as sample t (game), face
+// Poses as received: remote sample t on the console clock, then on the game clock
+#define POSE_COLS "arrive,sample_t,flags,max_gyro,game_t,face"
 #define POSE_W 6
 static buf_t tr_pose;
-// Swing packets: peak t, arrive, dps, mg, gyro x, age, judged result (filled later: -1)
+// Swing packets
+#define PKT_COLS "peak_t,arrive,dps,mg,gyro_x,age"
 #define PKT_W 6
 static buf_t tr_pkt;
-// Truth swings: scheduled at, peak t, peak deg/s, face, side, planned contact
+// Truth swings: scheduled at, peak t, peak deg/s, face, side (+1 forehand), planned contact
+#define SW_COLS "at,peak_t,peak_dps,face,side,contact"
 #define SW_W 6
 static buf_t tr_swing;
-// Frames: t, sim t, drawn ball x y z, P1's drawn head x y z, remote weight, plan contact, state, last hitter,
-// P1's tracked face (deg), P1's true face (deg)
+// Frames: P1's drawn racket head, how much of it was the remote's, the plan's contact, P1's
+// tracked and true face (deg)
+#define FR_COLS "t,sim_t,ball_x,ball_y,ball_z,head_x,head_y,head_z,weight,contact,state,last_hitter,tracked_face," \
+                "true_face"
 #define FR_W 14
 static buf_t tr_frame;
-// Judgments: decided at, moment, contact, result, from racket, predicted, timing, speed, face, strength,
-// right, face term, timing term, past m, land x, land y, head-to-ball m (drawn, at the turnaround), ball x y z,
-// when the return left (a hit decided early waits for the ball), the drawn racket's strings then and the
-// ball's launch direction (deg right of the net, P1's view)
+// Judgments (sim_judge_t): head_dist is the drawn racket head to the ball at the turnaround;
+// shot_t when the return left (a hit decided early waits for the ball); drawn_face the drawn
+// strings then and launch the ball's direction (deg right of the net, P1's view)
+#define J_COLS "at,moment,contact,result,from_racket,predicted,timing,speed,face,strength,right,face_term," \
+               "timing_term,past,land_x,land_y,head_dist,ball_x,ball_y,ball_z,shot_t,drawn_face,launch"
 #define J_W 23
 static buf_t tr_judge;
-// Game events: t, type, player, result
+// Game events
+#define EV_COLS "t,type,player,result"
 #define EV_W 4
 static buf_t tr_ev;
-// Remote actions: t, kind (0 align sent, 1 serve press sent, 2 align result), value
+// Remote actions: kind 0 align sent, 1 serve press sent, 2 align result (value: align_result_t)
+#define ACT_COLS "t,kind,value"
 #define ACT_W 3
 static buf_t tr_act;
 
@@ -321,9 +331,14 @@ static void jnum(FILE *f, double x)
     else if (x == (long long)x && fabs(x) < 1e15) fprintf(f, "%lld", (long long)x);
     else fprintf(f, "%.9g", x);
 }
-static void write_rows(FILE *f, const char *name, const buf_t *b, int w, bool last)
+static void write_rows(FILE *f, const char *name, const char *cols, const buf_t *b, int w, bool last)
 {
-    fprintf(f, "\"%s\":{\"w\":%d,\"v\":[", name, w);
+    int n = 1;
+    for (const char *c = cols; *c; c++) n += *c == ',';
+    if (n != w) { fprintf(stderr, "emu: %s has %d columns named, %d wide\n", name, n, w); exit(1); }
+    fprintf(f, "\"%s\":{\"w\":%d,\"cols\":[\"", name, w);
+    for (const char *c = cols; *c; c++) fputs(*c == ',' ? "\",\"" : (char[]){ *c, 0 }, f);
+    fprintf(f, "\"],\"v\":[");
     for (size_t i = 0; i < b->n; i++) { if (i) fputc(',', f); jnum(f, b->v[i]); }
     fprintf(f, "]}%s\n", last ? "" : ",");
 }
@@ -749,15 +764,15 @@ int main(int argc, char **argv)
             HIT_MIN_DPS, RACKET_FAST_DPS, HIT_WINDOW_MS, VOLLEY_HIT_WINDOW_MS, HIT_WINDOW_CENTER_MS, FACE_AIM_GAIN,
             FACE_MAX_DEG, FACE_CURVE_K, RACKET_TIMING_ANGLE_DEG, RACKET_PREDICT_MS, ACCEL_START_G, ACCEL_END_G, ACCEL_FAST_G,
             HALF_W_SINGLES);
-    write_rows(f, "frame_sizes", &frame_sizes, 1, false);
-    write_rows(f, "imu", &tr_imu, IMU_W, false);
-    write_rows(f, "poses", &tr_pose, POSE_W, false);
-    write_rows(f, "packets", &tr_pkt, PKT_W, false);
-    write_rows(f, "swings", &tr_swing, SW_W, false);
-    write_rows(f, "frame", &tr_frame, FR_W, false);
-    write_rows(f, "judges", &tr_judge, J_W, false);
-    write_rows(f, "events", &tr_ev, EV_W, false);
-    write_rows(f, "actions", &tr_act, ACT_W, true);
+    write_rows(f, "frame_sizes", "bytes", &frame_sizes, 1, false);
+    write_rows(f, "imu", IMU_COLS, &tr_imu, IMU_W, false);
+    write_rows(f, "poses", POSE_COLS, &tr_pose, POSE_W, false);
+    write_rows(f, "packets", PKT_COLS, &tr_pkt, PKT_W, false);
+    write_rows(f, "swings", SW_COLS, &tr_swing, SW_W, false);
+    write_rows(f, "frame", FR_COLS, &tr_frame, FR_W, false);
+    write_rows(f, "judges", J_COLS, &tr_judge, J_W, false);
+    write_rows(f, "events", EV_COLS, &tr_ev, EV_W, false);
+    write_rows(f, "actions", ACT_COLS, &tr_act, ACT_W, true);
     fputs("}\n", f);
     fclose(f);
     printf("emu: %d frames, %zu judgments, %zu swings -> %s\n", n_frames, tr_judge.n / J_W, tr_swing.n / SW_W, dir);
