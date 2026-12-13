@@ -136,8 +136,8 @@ This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
 // FACE_AIM_GAIN * FACE_MAX_DEG * (k u + (1 - k) u^3) with k = FACE_CURVE_K.
 // 1 is a straight line (FACE_AIM_GAIN * face); below 1 an S-curve: flatter
 // near a square face (more forgiving), steeper toward the cap. These values
-// give about 15 ms of timing per 2 degrees near straight, 11 ms toward the
-// sides, and returns up to about +-18 degrees (PLAN.md, tools/emu_compare.py).
+// give about 14 ms of timing per 2 degrees near straight, 10 ms toward the
+// sides, and returns up to about +-17.5 degrees (PLAN.md, tools/emu_compare.py).
 #ifndef FACE_CURVE_K
 #define FACE_CURVE_K      0.35f
 #endif
