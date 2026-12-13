@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pico Tennis: game-logic design choices</title>
+<link rel="stylesheet" href="../report/style.css">
+</head>
+<body>
+<div class="deck">
+
+<section class="slide">
+  <div class="cols">
+    <div>
+      <h1>Pico Tennis</h1>
+      <p class="lead">The game logic</p>
+    </div>
+    <img class="pixel" src="../report/img/screen.png" alt="The game on VGA">
+  </div>
+</section>
+
+<section class="slide">
+  <h2>The system</h2>
+  <div class="full"><img src="../report/img/system.svg" alt="System block diagram"></div>
+  <p class="why"><b>Why judge on the console?</b> Only the console knows where the ball is. The remotes just report
+  what the racket is doing, 100 times a second.</p>
+</section>
+
+<section class="slide">
+  <h2>Sending packets: remote → console</h2>
+  <div class="cols even">
+    <div>
+      <p>Every message is one 20-byte BLE notification, every 7.5 ms connection interval:</p>
+      <table>
+        <tr><th>Packet</th><th>When</th><th>Carries</th></tr>
+        <tr><td><b>Pose</b></td><td>100 / s</td><td>orientation, fastest turn rate since the last pose, flags</td></tr>
+        <tr><td><b>Swing</b></td><td>at a swing's peak</td><td>peak g, strength, gyro X, ms since the peak</td></tr>
+        <tr><td><b>Button</b></td><td>press / 5 s hold</td><td>serve / align</td></tr>
+        <tr><td><b>Status</b></td><td>1 / s</td><td>uptime, reset cause, IMU state, ISR time, drops</td></tr>
+        <tr><td><b>Haptic</b></td><td>console → remote</td><td>buzz length (60 ms hit, 400 ms aligned)</td></tr>
+      </table>
+    </div>
+    <div>
+      <p>A pose, byte by byte:</p>
+      <table>
+        <tr><th>Bytes</th><th>Field</th></tr>
+        <tr><td>0–3</td><td>magic, type, player, sequence</td></tr>
+        <tr><td>4–7</td><td>remote's clock at the IMU sample (ms)</td></tr>
+        <tr><td>8–15</td><td>quaternion w, x, y, z (Q14)</td></tr>
+        <tr><td>16–17</td><td>max turn rate (deg/s)</td></tr>
+        <tr><td>18–19</td><td>flags: bias measured, still, clipped, IMU down…</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Rendering the court, players and ball</h2>
+  <div class="cols">
+    <ul>
+      <li>640×480 VGA, 16 colours, double-buffered, 60 fps</li>
+      <li>Perspective camera behind the near player, following them back</li>
+      <li>Court lines and a net mesh, projected each frame</li>
+      <li>Players: two shaded spheres and a ground shadow</li>
+      <li>Ball with its own shadow on the court</li>
+      <li>Racket: oval head and handle, posed from the remote</li>
+      <li>HUD: score, link state, the last hit's numbers</li>
+    </ul>
+    <img class="pixel" src="../report/img/screen.png" alt="The game on VGA">
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Making the ball look right</h2>
+  <div class="full"><img class="pixel" src="../report/img/contact_strip.png" alt="Six frames around a hit"></div>
+  <ul>
+    <li><b>The ball waits for the racket:</b> a hit decided early is played when the ball reaches it; every hit turns
+    within 0.3 m of the contact</li>
+    <li><b>Contact assist:</b> near the contact, the drawn racket follows a stroke that meets the ball</li>
+    <li><b>Strings toward the shot:</b> after a hit, the racket turns about its strings to face where the ball went</li>
+  </ul>
+</section>
+
+<section class="slide">
+  <h2>Detecting a swing</h2>
+  <div class="cols">
+    <ul>
+      <li>The console keeps each remote's last 80 pose samples, on the game's clock</li>
+      <li>Hit window: ±150 ms around the planned contact (±200 ms for volleys)</li>
+      <li>Hit = the sample nearest the contact turning ≥ 400 °/s</li>
+      <li>Decided at the contact; extrapolated if the racket is still speeding up</li>
+      <li>Fast swings just outside the window: "early" or "late"</li>
+    </ul>
+    <img src="../report/img/judge_timeline.svg" alt="Turn-rate samples around a hit">
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Power and direction</h2>
+  <div class="cols">
+    <ul>
+      <li><b>Power</b> = turn rate at the hit, 400 → 1500 °/s: lands 7 m → 1.5 m inside the baseline, 1.4 s → 0.8 s
+      flight</li>
+      <li><b>Direction</b> = strings' face angle on an S-curve: flat near square, up to ±18°</li>
+      <li>Plus up to ±5° for early or late timing</li>
+    </ul>
+    <img src="../report/img/face_mapping.svg" alt="Return angle against face angle: linear and S-curve">
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Calibrating the racket</h2>
+  <div class="cols">
+    <ul>
+      <li><b>Gyro bias:</b> re-measured every still second on a table</li>
+      <li><b>Mount:</b> fixed IMU position on both rackets</li>
+      <li><b>Heading:</b> hold serve 5 s with the head at the screen</li>
+      <li>2 s into the hold: power-cycle a stuck IMU</li>
+    </ul>
+    <img src="../report/img/align_now.svg" alt="Aligning: the racket head pointed at the screen">
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Testing on the emulator</h2>
+  <div class="cols">
+    <ul>
+      <li>The filter, tracking, game and VGA code, compiled for the laptop</li>
+      <li>Scripted swings → synthetic IMU data with noise, bias and link delays</li>
+      <li>Replay every frame, sample, packet and judgment in a browser</li>
+      <li>Timing sweeps and mapping comparisons</li>
+    </ul>
+    <img src="../report/img/timing_angle.svg" alt="Return angle against timing: linear and S-curve">
+  </div>
+</section>
+
+<section class="slide">
+  <h2>Results</h2>
+  <div class="stats">
+    <div class="stat"><b>60 fps</b><span>console; slowest frame 7–9 of 16.7 ms</span></div>
+    <div class="stat"><b>0 dropped</b><span>~101 packets/s per remote over BLE</span></div>
+    <div class="stat"><b>4 cm</b><span>drawn racket to ball at contact</span></div>
+    <div class="stat"><b>94%</b><span>returns in, human-like timing</span></div>
+  </div>
+</section>
+
+</div>
+<div class="deck-help">← → to move · <a href="../report/index.html">report</a></div>
+<script>
+const slides = [...document.querySelectorAll('.slide')];
+slides.forEach((s, i) => s.insertAdjacentHTML('beforeend', `<div class="num">${i + 1} / ${slides.length}</div>`));
+let cur = Math.min(Math.max(parseInt(location.hash.slice(1)) - 1 || 0, 0), slides.length - 1);
+function show(i) {
+  cur = Math.min(Math.max(i, 0), slides.length - 1);
+  slides.forEach((s, k) => s.classList.toggle('on', k === cur));
+  history.replaceState(null, '', '#' + (cur + 1));
+}
+document.addEventListener('keydown', e => {
+  if (['ArrowRight', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); show(cur + 1); }
+  if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); show(cur - 1); }
+  if (e.key === 'Home') show(0);
+  if (e.key === 'End') show(slides.length - 1);
+});
+document.addEventListener('click', e => {
+  if (e.target.closest('a')) return;
+  show(cur + (e.clientX > innerWidth / 3 ? 1 : -1));
+});
+show(cur);
+</script>
+</body>
+</html>
