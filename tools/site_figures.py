@@ -29,7 +29,7 @@ made at the same time their own TMPDIR.
 
 # AI-GENERATED CODE LABELLING: this whole file was written by Claude Code
 # (Anthropic, Claude Opus 5.5) on 2026-12-09; on 2026-12-12 Claude Code added the
-# system, packet, swing detection, trajectory, camera and calibration figures,
+# system, packet, swing detection, trajectory and camera figures,
 # and the split-screen frames.
 # ################## BEGIN AI-GENERATED CODE ##################
 import math
@@ -610,70 +610,6 @@ def fig_camera():
     svg_out("camera.svg", w, h, "The split-screen camera and its projection", P)
 
 
-# ---------------------------------------------------------------- calibration
-def fig_calibration():
-    src = open(os.path.join(FW, "remote", "accel_cal.h")).read()
-    vec = lambda n: [float(v) for v in re.search(n + r"\s*\{([^}]*)\}", src).group(1).replace("f", "").split(",")]
-    off, scale = vec("ACCEL_OFFSET_P1"), vec("ACCEL_SCALE_P1")
-    w, h = 900, 400
-    # Left: P1's accelerometer, each axis straight up and down, as the fit models the raw reading
-    a = Chart(w, h, (-0.5, 5.5), (0.8, 1.25), left=60, right=w - 450, top=40, bottom=96)
-    a.axes([], [0.85, 0.9, 0.95, 1.0, 1.05, 1.1, 1.15, 1.2], "", "|a| lying still (g)", yfmt=lambda v: f"{v:.2f}")
-    a.add(txt(a.L, 22, "P1's accelerometer (hardware, accel_cal.h)", "t1 big"))
-    hline(a, 1.0, "s3", "1 g", dash="0", anchor="end", dy=-5)
-    names = []
-    for i, ax in enumerate("xyz"):
-        for k, sgn in enumerate((1, -1)):
-            n = 2 * i + k
-            raw = abs(off[i] + sgn / scale[i])
-            names.append(f"{'+' if sgn > 0 else '−'}{ax} up")
-            a.add(f'<line class="mute" x1="{a.X(n):.1f}" x2="{a.X(n):.1f}" y1="{a.Y(raw):.1f}" y2="{a.Y(1):.1f}" '
-                  f'stroke-width="1.5"/>')
-            a.dot(n, raw, "f2", r=5, title=f"{names[-1]}: raw {raw:.3f} g")
-            a.dot(n, 1.0, "f1", r=4, title=f"{names[-1]}: corrected 1.000 g")
-            a.add(txt(a.X(n), a.Y(raw) + (-10 if raw > 1 else 18), f"{raw:.3f}", "t1 small", "middle"))
-            a.add(txt(a.X(n), a.B + 16, names[-1], "t2 small", "middle"))
-    a.add(txt(a.L, a.B + 54, "measured 2026-12-09 (tools/accel_cal.py, six still poses):", "t2 small"))
-    a.add(txt(a.L, a.B + 70, "still readings of 0.878-1.175 g became 0.994-1.002 g", "t2 small"))
-    a.add(txt(a.L, a.B + 38, "offset (g): " + ", ".join(f"{ax} {o:+.3f}" for ax, o in zip("xyz", off)) +
-              "   scale: " + ", ".join(f"{s_:.3f}" for s_ in scale), "t2 small"))
-    a.legend([("s2", "raw = offset ± 1/scale"), ("s1", "corrected (a − offset) × scale")], x=a.L + 8, y=a.T + 6)
-    # Right: the gyro bias, measured while still (emulated)
-    t = load(os.path.join(EMU, "play_default"))
-    imf = defines("remote/imu_filter.c")
-    ps = [p for p in rows(t, "poses") if p.sample_t <= 2000]
-    bias = t["params"]["gyro_bias"]
-    b = Chart(w, h, (0, 2000), (0, 3), left=520, right=24, top=40, bottom=96)
-    b.parts = []
-    t_still = next(p.sample_t for p in ps if int(p.flags) & 2)
-    t_bias = next(p.sample_t for p in ps if int(p.flags) & 1)
-    b.add(f'<rect class="band" x="{b.X(t_bias - imf["BIAS_WIN_N"]):.1f}" y="{b.T}" '
-          f'width="{b.X(t_bias) - b.X(t_bias - imf["BIAS_WIN_N"]):.1f}" height="{b.B - b.T}"/>')
-    b.axes(range(0, 2001, 500), [0, 1, 2, 3], "", "", yfmt=str)
-    b.add(txt((b.L + b.R) / 2, b.B + 34, "Time from power-on, racket still (ms)", "t2", "middle"))
-    b.add(txt(b.L - 36, (b.T + b.B) / 2, "|gyro| in the pose (deg/s)", "t2", "middle",
-              f'transform="rotate(-90 {b.L - 36} {(b.T + b.B) / 2:.1f})"'))
-    b.add(txt(b.L, 22, "Gyro bias from a still second (emulated)", "t1 big"))
-    b.line([(p.sample_t, p.max_gyro) for p in ps], "s1", width=2)
-    b.add(txt(b.X(t_bias - imf["BIAS_WIN_N"] / 2), b.T + 14, "a still second: each axis within", "t2 small",
-              "middle"))
-    b.add(txt(b.X(t_bias - imf["BIAS_WIN_N"] / 2), b.T + 28, f"a {imf['BIAS_BAND_DPS']:g} deg/s band → bias = mean",
-              "t2 small", "middle"))
-    b.add(f'<line class="s2" x1="{b.X(t_bias):.1f}" x2="{b.X(t_bias):.1f}" y1="{b.T}" y2="{b.B}" stroke-width="2"/>')
-    b.add(txt(b.X(t_bias) + 6, b.Y(1.2), f"BIAS_VALID at {t_bias / 1000:.2f} s", "t1 small"))
-    b.add(txt(b.X(t_bias) + 6, b.Y(1.2) + 14, "racket stream starts", "t2 small"))
-    mag = math.sqrt(sum(x * x for x in bias))
-    b.add(txt(b.X(60), b.Y(2) - 8, f"uncorrected bias {mag:.1f} deg/s", "t1 small"))
-    b.add(txt(b.L, b.B + 54, "emulated bias (" + ", ".join(f"{x:g}" for x in bias) + ") deg/s on the board's "
-              "x, y, z;", "t2 small"))
-    b.add(txt(b.L, b.B + 70, "the pose carries |gyro| in whole deg/s", "t2 small"))
-    svg_out("calibration.svg", w, h, "Calibration: P1's accelerometer fit, and the gyro bias from a still second",
-            a.parts + b.parts)
-    print(f"  calibration: raw still |a| {min(abs(off[i] + s_ / scale[i]) for i in range(3) for s_ in (1, -1)):.3f}"
-          f"..{max(abs(off[i] + s_ / scale[i]) for i in range(3) for s_ in (1, -1)):.3f} g; "
-          f"STILL at {t_still} ms, BIAS_VALID at {t_bias} ms")
-
-
 # ---------------------------------------------------------------- frames
 PAL = [((c & 8) and 255 or 0, (c & 3) * 85, (c & 4) and 255 or 0) for c in range(16)]
 
@@ -754,7 +690,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     only = set(sys.argv[1:])
     for f in (fig_system, fig_ble_packet, fig_face_mapping, fig_judge_timeline,
-              fig_turnaround, fig_swing_detect, fig_trajectory, fig_camera, fig_calibration, fig_frames):
+              fig_turnaround, fig_swing_detect, fig_trajectory, fig_camera, fig_frames):
         if not only or f.__name__[4:] in only:
             f()
 
