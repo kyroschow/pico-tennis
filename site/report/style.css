@@ -1,4 +1,4 @@
-/* pico-tennis report and slides: one stylesheet, light and dark */
+/* pico-tennis report: light and dark */
 :root {
   color-scheme: light dark;
   --surface-0: #f6f6f6; --surface-1: #ffffff; --grid: #e6e6e6; --rule: #c9c9c9;
@@ -38,26 +38,9 @@ th { color: var(--text-secondary); font-weight: 500; }
 .stat b { display: block; font-size: 26px; line-height: 1.2; }
 .stat span { color: var(--text-secondary); font-size: 14px; }
 
-/* Slides: one per screen, arrow keys */
-.deck { height: 100vh; overflow: hidden; }
-.slide { position: absolute; inset: 0; display: none; padding: 5vh 7vw; flex-direction: column; }
-.slide.on { display: flex; }
-.slide h1 { font-size: clamp(30px, 4.4vw, 58px); line-height: 1.1; margin: 0 0 1vh; }
-.slide h2 { font-size: clamp(24px, 3.2vw, 42px); line-height: 1.15; margin: 0 0 2vh; }
-.slide p, .slide li { font-size: clamp(16px, 1.75vw, 24px); }
-.slide ul { margin: 0; padding-left: 1.2em; }
-.slide li { margin: 0.35em 0; }
-.slide .lead { color: var(--text-secondary); font-size: clamp(18px, 2vw, 28px); }
-.slide .cols { display: grid; grid-template-columns: 1fr 1.35fr; gap: 4vw; align-items: center; flex: 1; min-height: 0; }
-.slide .cols.even { grid-template-columns: 1fr 1fr; }
-.slide .full { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
-.slide img { max-width: 100%; max-height: 62vh; border-radius: 8px; border: 1px solid var(--grid); }
-.slide img.pixel { image-rendering: pixelated; }
-.slide table { font-size: clamp(13px, 1.35vw, 19px); }
-.slide .why { color: var(--text-secondary); }
-.slide .why b { color: var(--text-primary); }
-.slide .stats .stat b { font-size: clamp(28px, 3.4vw, 46px); }
-.slide .stats .stat span { font-size: clamp(14px, 1.3vw, 18px); }
-.slide .num { position: absolute; right: 2.5vw; bottom: 2vh; color: var(--text-secondary); font-size: 14px; }
-.deck-help { position: fixed; left: 2.5vw; bottom: 2vh; color: var(--text-secondary); font-size: 13px; }
-@media print { .slide { display: flex; position: relative; height: 100vh; page-break-after: always; } .deck { height: auto; } .deck-help { display: none; } }
+figure.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+figure.pair figcaption { grid-column: 1 / -1; }
+@media (max-width: 640px) { figure.pair { grid-template-columns: 1fr; } }
+.report.wide { max-width: 1100px; }
+pre.listing { font: 12.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; max-height: 80vh; }
+.video { aspect-ratio: 16 / 9; width: 100%; border: 0; border-radius: 8px; }

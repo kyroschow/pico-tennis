@@ -304,8 +304,10 @@ Each run's `trace.json` names its columns (the `*_COLS` lists in `emu.c`), and
 the page tools read them by name through `tools/emu_common.py` (with the
 shared colours). Traces from before the names were added need a fresh run.
 
-The report and slides (`site/`, published to GitHub Pages from the `gh-pages`
-branch) take their charts and screens from these runs: `python3 tools/site_figures.py`.
+The final report (`site/report/`, published to GitHub Pages from the `gh-pages`
+branch) takes its charts and screens from these runs: `python3 tools/site_figures.py`.
+Its schematics come from `python3 tools/schematics.py`, and its code appendix
+(`site/report/listings.html`) from `python3 tools/report_listings.py`.
 
 ## First things to tune
 
