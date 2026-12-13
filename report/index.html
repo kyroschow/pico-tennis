@@ -133,7 +133,8 @@ SDK's licensed BTstack and the CYW43439's certified radio.</p>
 
 <!-- ============================================================== -->
 <h2 id="design">3. Program and hardware design</h2>
-<p>Each feature below says what it does, how it works, and what we tried first. Full source is in Appendix B; wiring
+<p>Each feature below describes the current design, with a brief note of what we tried first where it matters.
+Full source is in Appendix B; wiring
 and schematics are in Appendix C.</p>
 
 <h3 id="hardware">3.1 Hardware</h3>
@@ -227,9 +228,8 @@ skips service discovery.</p>
   still poses (head up; strings face up) and gives the rotation from board axes to racket axes
   (<code>racket_mount.h</code>). Both rackets hold their boards the same way: a 90° turn about the board's z axis.</li>
   <li><b>Heading alignment</b> (in play). Holding the serve button 5 s with the racket's head pointed at the screen
-  sets that direction as "toward the net", confirmed by a 400 ms buzz. Our first version aligned on the strings facing
-  the screen, but a racket's two faces look the same, and if the heading was more than 90° off it aligned the back
-  face, rotating everything 180°. The head and the handle can't be confused (Figure 6). 2 s into the hold the IMU is
+  sets that direction as "toward the net", confirmed by a 400 ms buzz. We use the head because it can't be confused with the
+  handle; the strings, which we tried first, look the same from both faces (Figure 6). 2 s into the hold the IMU is
   power-cycled, which recovers one that has stopped answering while the racket is held still.</li>
 </ul>
 <figure>
@@ -246,33 +246,27 @@ skips service discovery.</p>
 </figure>
 
 <h3 id="swing">3.5 Swing detection and hit judging</h3>
-<p>This was the hardest part of the project, and it went through three designs.</p>
-<ol>
-  <li><b>First design: the remote detects the swing.</b> Our teammate's detector, from his standalone hardware tests,
-  watches |a|. A swing starts above 2.0 g and ends when |a| falls below 1.3 g (or after 200 ms), with a 100 ms
-  cooldown. The peak |a| maps onto a strength of 300 to 1500 °/s, and the gyro's x axis at the peak gives the
-  direction. The remote sent one packet per swing, and the console judged it against a ±150 ms hit window around the
-  planned contact. But the packet arrived 50–250 ms after the peak, often after the window had closed.</li>
-  <li><b>Second design: send at the peak, judge against history.</b> Sending at the peak, with the packet's age, and
-  judging against a recorded history of the ball fixed the timing. But the ball then turned around wherever it was
-  when the packet arrived, sometimes metres from the racket, and a single sample decided everything.</li>
-  <li><b>Current design: the console judges from the pose stream.</b> The poses, already sent for drawing the racket,
-  carry the turn rate and orientation every 10 ms. The console keeps each remote's last 80 samples on the game's
-  clock. The hit is the sample nearest the planned contact, within ±150 ms (±200 ms for a volley), at which the
-  racket turns at least 400 °/s.
-    <ul>
-      <li><b>Deciding at the contact.</b> Waiting for a sample after the contact let the ball fly on about 1 m before
-      turning around. Now, when the ball reaches the contact and the newest sample is at most 50 ms old, the game
-      decides on what it has, extrapolating the turn rate and face to the contact if the racket is still
-      accelerating.</li>
-      <li><b>The ball waits for the racket.</b> A hit decided before the ball reaches the contact is held until it
-      does; one decided when the ball is more than 0.4 m past it is late. The return always leaves from where the
-      racket meets the ball.</li>
-      <li><b>Feedback.</b> A fast swing just outside the window is reported on the HUD as early or late.</li>
-    </ul></li>
-</ol>
-<p>The remote still runs the |a| detector and sends swing packets. The console ignores them while poses are arriving
-(any pose in the last 250 ms) and judges them as before if the stream stops.</p>
+<p>The console judges every hit from the racket's pose stream, because only the console knows where the ball is.
+The poses, already sent for drawing the racket, carry the turn rate and orientation every 10 ms, and the console
+keeps each remote's last 80 samples on the game's clock.</p>
+<ul>
+  <li><b>The hit.</b> The hit is the sample nearest the planned contact, within ±150 ms (±200 ms for a volley), at
+  which the racket turns at least 400 °/s. Its turn rate gives the power, and the strings' face angle at that moment
+  gives the direction (Section 3.6).</li>
+  <li><b>Decided at the contact.</b> When the ball reaches the contact and the newest sample is at most 50 ms old, the
+  game decides on what it has, extrapolating the turn rate and face to the contact if the racket is still
+  accelerating.</li>
+  <li><b>The ball waits for the racket.</b> A hit decided before the ball reaches the contact is held until it does;
+  one decided when the ball is more than 0.4 m past it is late. The return always leaves from where the racket meets
+  the ball.</li>
+  <li><b>Feedback.</b> A fast swing just outside the window is reported on the HUD as early or late.</li>
+  <li><b>Backup detector.</b> The remote also runs our teammate's swing detector on |a| (a swing starts above 2.0 g and
+  is sent once |a| falls below 75% of its peak; the peak maps onto 300–1500 °/s). The console uses these swing
+  packets only when no pose has arrived for 250 ms.</li>
+</ul>
+<p><b>Tried first:</b> the remote decided each swing and sent one packet, judged against the hit window. It arrived
+50–250 ms after the peak, often after the window had closed, and one sample decided everything; streaming the racket
+and judging on the console fixed both.</p>
 <figure>
   <img src="img/swing_detect.svg" alt="Chart of one emulated swing with the detector thresholds">
   <figcaption>Figure 7. One emulated 1100 °/s swing, seen two ways. Top: the console judges the racket stream; the hit
@@ -294,36 +288,18 @@ skips service discovery.</p>
   <li><b>Direction</b> is where the strings face at the hit, mapped through an S-curve, plus up to ±5° for early or
   late timing.</li>
 </ul>
-<p>The strings turn with the swing, about 10° per 10 ms at 1000 °/s, so the face angle at the hit already says how
-early or late the swing was. Our first mapping, return angle = 0.5 × face (capped at ±20°), made direction very
-timing-sensitive: about 4 ms of timing per 2° of return, so most swings went wide (73% landed in). We compared a
-gentler linear mapping with an S-curve of the same range in the emulator, with the same 40 human-like swings (timing
-drawn from a bell curve 10 ms early ± 35 ms), and chose the S-curve: flat near a square face, steeper toward the
-sides.</p>
+<p>The strings turn with the swing, about 10° per 10 ms at 1000 °/s, so the face angle already includes the
+timing. The S-curve, <code>0.24 · 75° · (0.35 u + 0.65 u³)</code> with u = face/75°, is flat near a square face, so
+small timing errors still go in, and steeper toward the sides, reaching about ±17.5°. The ball follows the real
+strings less closely as a result; players steer mostly by timing, as in real tennis.</p>
 <figure>
   <img src="img/face_mapping.svg" alt="Chart: return angle against face angle, linear and S-curve">
-  <figcaption>Figure 9a. Return angle from the strings' face. The S-curve is forgiving near square and still reaches
-  about ±17.5°.</figcaption>
+  <figcaption>Figure 9. Return angle from the strings' face: the S-curve we use, and a linear mapping of the same
+  range for comparison.</figcaption>
 </figure>
-<figure>
-  <img src="img/timing_angle.svg" alt="Chart: return angle against swing timing, linear and S-curve, emulated forehands">
-  <figcaption>Figure 9b. Both mappings against swing timing (emulated forehands, 5 ms steps). In the band where
-  most swings fall, the S-curve changes slowest.</figcaption>
-</figure>
-<figure>
-  <img src="img/percent_in.svg" alt="Bar chart: returns landing in, linear and S-curve">
-  <figcaption>Figure 9c. Returns landing in for human-like timing, and in a 120 s emulated rally.</figcaption>
-</figure>
-<table id="mapping-table">
-  <tr><th></th><th>Linear (0.24 × face, cap 75°)</th><th>S-curve (chosen)</th></tr>
-  <tr><td>Timing per 2° of return, near straight</td><td>7.7 ms</td><td>14.0 ms</td></tr>
-  <tr><td>Return angles reached</td><td>±18.5°</td><td>±17.5°</td></tr>
-  <tr><td>Timing per 2° of return, toward the sides (10–16°)</td><td>13.9 ms</td><td>10.0 ms</td></tr>
-  <tr><td>Lands in, human-like timing</td><td>87%</td><td>94%</td></tr>
-  <tr><td>Rally: returns in</td><td>35 of 41</td><td>44 of 48</td></tr>
-</table>
-<p>The cost is that the ball follows the real strings less closely; players steer mostly by timing, as in real
-tennis.</p>
+<p><b>Tried first:</b> linear mappings. A steep one (0.5 × face) sent most swings wide (73% in). In the emulator, with
+the same 40 human-like swings, a gentler linear one landed 87% in and the S-curve 94%, with 14.0 ms of timing per 2°
+of return near straight against 7.7 ms.</p>
 
 <h3 id="physics">3.7 Physics and player movement</h3>
 <ul>
@@ -437,18 +413,16 @@ automatic rally is diffed before and after each game change.</p>
   <li>The swing detector on |a| and the IMU power cycle came from our teammate's standalone hardware tests.</li>
 </ul>
 
-<h3 id="didnt-work">3.12 Things that didn't work</h3>
+<h3 id="didnt-work">3.12 What we tried instead</h3>
 <ul>
-  <li><b>WiFi.</b> Packet loss in the crowded lab band, and remotes that joined without an address (Section 2).</li>
-  <li><b>Judging a single swing packet.</b> Too late and too coarse (Section 3.5).</li>
-  <li><b>A heading "leak".</b> We let the heading drift back toward the screen whenever the remote was still. A racket
-  resting at the player's side was then "corrected" by up to 90°, and the emulator showed a 53° average error in the
-  face angle. We removed it; the 5 s alignment sets the heading instead.</li>
-  <li><b>Aligning on the strings</b> (Section 3.4).</li>
-  <li><b>A loose IMU connection.</b> One remote's MPU6050 intermittently stopped answering or returned garbage
-  (14.6 g, 1816 °/s), which read as swings. The status packet reports the IMU state, and the 5 s hold power-cycles
-  it.</li>
-  <li><b>A steep return mapping.</b> 0.5 × face sent most swings wide (Section 3.6).</li>
+  <li><b>WiFi (UDP)</b> instead of Bluetooth LE: packet loss in the crowded lab band (Section 2).</li>
+  <li><b>Swing packets judged on their own</b> instead of the pose stream: too late and too coarse (Section 3.5).</li>
+  <li><b>Linear return mappings</b> instead of the S-curve: more swings went wide (Section 3.6).</li>
+  <li><b>Aligning on the strings</b> instead of the racket's head: ambiguous between the two faces (Section 3.4).</li>
+  <li><b>A heading "leak"</b> that pulled the heading toward the screen whenever the racket was still: a racket resting
+  at the player's side was "corrected" by up to 90°. The 5 s alignment replaced it.</li>
+  <li><b>A loose IMU connection</b> on one remote returned garbage that read as swings; the status packet now reports
+  the IMU state, and the 5 s hold power-cycles it.</li>
 </ul>
 
 <h3 id="ai">3.13 Use of AI</h3>
@@ -519,8 +493,7 @@ what came from the course demos or our labs (see Appendix B).</p>
 <figure>
   <img src="img/turnaround.svg" alt="Scatter chart: across swing timings, every hit turned the ball around close to the contact">
   <figcaption>Figure 14. Where the ball turned around, across swing timings (emulated). All 38 hits, from 140 ms
-  early to 100 ms late, turned it within 0.29 m of the planned contact, inside the 0.4 m limit; earlier designs
-  turned it up to 2 m away.</figcaption>
+  early to 100 ms late, turned it within 0.29 m of the planned contact, inside the 0.4 m limit.</figcaption>
 </figure>
 <ul>
   <li><b>Contact.</b> The drawn racket is 3.7 cm from the ball on average (5.2 cm at most) when it turns around
