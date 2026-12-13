@@ -1,0 +1,88 @@
+# Zips the final report after every GitHub Pages deployment, in the form the
+# course asks for: one directory named with our netIDs, alphanumeric and
+# underscore file names, links relative to the main page. Download it from
+# the run's "Artifacts" section (fc398_cc3252_yh2464.zip) and upload that to
+# the course's Box link. It can also be run by hand (Actions -> Report zip ->
+# Run workflow).
+#
+# page_build workflows run from the default branch, so this takes effect once
+# it is on main. Pages serves the gh-pages branch, whose root is site/; the
+# report is gh-pages:report/.
+#
+# AI-GENERATED CODE LABELLING: this whole file was written by Claude Code
+# (Anthropic, Claude Opus 5.5) on 2026-12-12.
+# ################## BEGIN AI-GENERATED CODE ##################
+name: Report zip
+
+on:
+  page_build:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zip:
+    # Only zip a deployment that built
+    if: github.event_name != 'page_build' || github.event.build.status == 'built'
+    runs-on: ubuntu-latest
+    env:
+      DIR: fc398_cc3252_yh2464
+    steps:
+      - name: Check out what Pages deployed
+        uses: actions/checkout@v4
+        with:
+          # page_build names the commit it built; by hand, the branch's tip
+          ref: ${{ github.event.build.commit || 'gh-pages' }}
+
+      - name: Collect the report
+        run: |
+          set -euo pipefail
+          test -f report/index.html || { echo "::error::gh-pages has no report/index.html"; exit 1; }
+          mkdir -p "out/$DIR"
+          cp -R report/. "out/$DIR/"
+          find "out/$DIR" -type f | sort
+
+      - name: Check it against the course's rules
+        shell: python3 {0}
+        run: |
+          import os, re, sys
+          root = os.path.join("out", os.environ["DIR"])
+          errors = []
+          for d, _, files in os.walk(root):
+              for name in [os.path.basename(d)] + files:
+                  if not re.fullmatch(r"[A-Za-z0-9_]+(\.[A-Za-z0-9]+)?", name):
+                      errors.append(f"name the course won't accept: {os.path.join(d, name)}")
+              for f in files:
+                  if not f.endswith(".html"):
+                      continue
+                  page = os.path.join(d, f)
+                  for link in re.findall(r'(?:src|href)="([^"]+)"', open(page, encoding="utf-8").read()):
+                      if re.match(r"[a-z]+:|#", link):
+                          continue                      # web links and anchors
+                      target = os.path.normpath(os.path.join(d, link.split("#")[0]))
+                      if not target.startswith(root):
+                          errors.append(f"{page}: {link} leaves the report directory")
+                      elif not os.path.exists(target):
+                          errors.append(f"{page}: {link} is missing")
+          for e in errors:
+              print(f"::error::{e}")
+          sys.exit(1 if errors else 0)
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@v4
+        with:
+          # The download is $DIR.zip, holding the $DIR directory
+          name: ${{ env.DIR }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Summary
+        run: |
+          {
+            echo "### Final report zip"
+            echo "Built from gh-pages commit \`$(git rev-parse --short HEAD)\`."
+            echo "Download **$DIR** under *Artifacts* below, then upload \`$DIR.zip\` to the course's Box link."
+          } >> "$GITHUB_STEP_SUMMARY"
+# ################### END AI-GENERATED CODE ###################
