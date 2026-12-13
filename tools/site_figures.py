@@ -20,6 +20,9 @@ frames.z. Make the runs first (from the repository root; a few minutes):
     firmware/test/run.sh emu build/emu/sweep_timing duration=100 aim_alt=1 per_side=1 timing=-140,-100,-70,-40,-20,0,20,40,70,100 face=0
     firmware/test/run.sh emu build/emu/power duration=40 peak=550,800,1100,1500 timing=0 frames=0
 
+angle_map_* and play_linear aren't drawn; they back the linear vs S-curve numbers
+in the report's Section 3.6 (tools/emu_compare.py prints them).
+
 H is 40 "human" swing timings (a bell curve, 10 ms early +- 35 ms), the same
 for every rally. run.sh builds into one binary under $TMPDIR, so give runs
 made at the same time their own TMPDIR.
@@ -39,7 +42,6 @@ import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from emu_common import load, rows, judged_swings, is_hit  # noqa: E402
-from emu_compare import map_metrics, play_metrics  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EMU = os.path.join(ROOT, "build", "emu")
@@ -147,42 +149,6 @@ def fig_face_mapping():
         c.line([(f, face_term(f, g, cap, k)) for f in range(-90, 91)], f"s{s}")   # ends meet: the legend names them
     c.legend([(f"s{m[6]}", m[0]) for m in MAPPINGS])
     c.save("face_mapping.svg", "Return angle from the strings' face: linear and S-curve")
-
-
-def fig_timing_angle():
-    c = Chart(640, 340, (-120, 120), (-24, 24))
-    c.add(f'<rect class="band" x="{c.X(-35 - 10):.1f}" y="{c.T}" width="{c.X(35 - 10) - c.X(-35 - 10):.1f}" '
-          f'height="{c.B - c.T}"/>')
-    c.add(f'<text class="t2 small" x="{c.X(-10):.1f}" y="{c.T + 12}" text-anchor="middle">most human swings</text>')
-    c.axes(range(-120, 121, 40), range(-20, 21, 10), "Swing peak vs the planned contact (ms; + late)",
-           "Return angle, forehand (deg)", xfmt=lambda v: f"{v:+d}" if v else "0",
-           yfmt=lambda v: f"{v:+d}" if v else "0")
-    for label, mdir, _, _, _, _, s in MAPPINGS:
-        curve, _ = map_metrics(os.path.join(EMU, mdir))
-        c.line([(p["t"], p["angle"]) for p in curve["F"]], f"s{s}", label.split(":")[0].split(" (")[0])
-    c.legend([(f"s{m[6]}", m[0]) for m in MAPPINGS], x=c.R - 200, y=c.B - 34)
-    c.save("timing_angle.svg", "Return angle against swing timing, emulated forehands: linear and S-curve")
-
-
-def fig_percent_in():
-    vals = []
-    for label, mdir, pdir, *_ , s in MAPPINGS:
-        _, m = map_metrics(os.path.join(EMU, mdir))
-        p = play_metrics(os.path.join(EMU, pdir))
-        vals.append((label, s, m["p_in"] * 100, p))
-    w, h, L, R = 640, 24 + 52 * len(vals) + 8, 230, 560
-    parts = [f'<rect class="bg" width="{w}" height="{h}" rx="8"/>']
-    for i, (label, s, pin, p) in enumerate(vals):
-        y = 24 + i * 52
-        bw = (R - L) * pin / 100
-        parts.append(f'<text class="t1" x="{L - 10}" y="{y + 15}" text-anchor="end">{esc(label)}</text>')
-        parts.append(f'<rect class="f{s}" x="{L}" y="{y}" width="{bw:.1f}" height="22" rx="4"/>')
-        parts.append(f'<text class="t1 big" x="{L + bw + 8:.1f}" y="{y + 17}">{pin:.0f}%</text>')
-        parts.append(f'<text class="t2 small" x="{L}" y="{y + 38}">rally: {p["in"]} of {p["hits"]} returns in</text>')
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" role="img" aria-label="Returns landing in">'
-           f'<title>Returns landing in, for human-like timing</title>{STYLE}' + "".join(parts) + "</svg>")
-    open(os.path.join(OUT, "percent_in.svg"), "w").write(svg)
-    print("site_figures: percent_in.svg")
 
 
 def fig_judge_timeline():
@@ -792,7 +758,7 @@ def fig_frames():
 def main():
     os.makedirs(OUT, exist_ok=True)
     only = set(sys.argv[1:])
-    for f in (fig_system, fig_ble_packet, fig_face_mapping, fig_timing_angle, fig_percent_in, fig_judge_timeline,
+    for f in (fig_system, fig_ble_packet, fig_face_mapping, fig_judge_timeline,
               fig_turnaround, fig_swing_detect, fig_trajectory, fig_camera, fig_calibration, fig_frames):
         if not only or f.__name__[4:] in only:
             f()
