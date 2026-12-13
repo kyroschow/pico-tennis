@@ -228,7 +228,7 @@ skips service discovery.</p>
   (<code>racket_mount.h</code>). Both rackets hold their boards the same way: a 90° turn about the board's z axis.</li>
   <li><b>Heading alignment</b> (in play). Holding the serve button 5 s with the racket's head pointed at the screen
   sets that direction as "toward the net", and the HUD shows the result. We use the head because it can't be confused with the
-  handle; the strings, which we tried first, look the same from both faces (Figure 6). 2 s into the hold the IMU is
+  handle; the strings, which we tried first, look the same from both faces. 2 s into the hold the IMU is
   power-cycled, which recovers one that has stopped answering while the racket is held still.</li>
 </ul>
 <figure>
@@ -238,10 +238,6 @@ skips service discovery.</p>
   corrects each to 1 g; the measured still readings went from 0.878–1.175 g to 0.994–1.002 g. Right (emulated): with
   a gyro bias of (0.2, −2, 0.5) °/s, the pose reads 2 °/s until the first still second, when the bias is measured
   (1.01 s) and the racket stream starts.</figcaption>
-</figure>
-<figure>
-  <img src="img/alignment.svg" alt="Diagram: aligning on the strings is ambiguous between two faces; aligning on the head is not">
-  <figcaption>Figure 6. Why the alignment uses the racket's head.</figcaption>
 </figure>
 
 <h3 id="swing">3.5 Swing detection and hit judging</h3>
@@ -268,14 +264,14 @@ keeps each remote's last 80 samples on the game's clock.</p>
 and judging on the console fixed both.</p>
 <figure>
   <img src="img/swing_detect.svg" alt="Chart of one emulated swing with the detector thresholds">
-  <figcaption>Figure 7. One emulated 1100 °/s swing, seen two ways. Top: the console judges the racket stream; the hit
+  <figcaption>Figure 6. One emulated 1100 °/s swing, seen two ways. Top: the console judges the racket stream; the hit
   sample, at 1036 °/s, gives power 0.58 on the 400–1500 °/s scale. Bottom: the remote's backup detector sees |a|
   cross 2 g and peak at 11.3 g (capped at 1500 °/s from 8 g), and sends once |a| falls below 0.75 × the peak; the
   packet reaches the console 49 ms after the peak, about when the ball is already on its way back.</figcaption>
 </figure>
 <figure>
   <img src="img/judge_timeline.svg" alt="Chart: racket turn rate samples every 10 ms rising around the contact; the hit is the last fast sample before the contact">
-  <figcaption>Figure 8. One emulated hit. Each dot is a pose sample (every 10 ms); the hit is the last sample at
+  <figcaption>Figure 7. One emulated hit. Each dot is a pose sample (every 10 ms); the hit is the last sample at
   400 °/s or more up to the planned contact.</figcaption>
 </figure>
 
@@ -293,7 +289,7 @@ small timing errors still go in, and steeper toward the sides, reaching about ±
 strings less closely as a result; players steer mostly by timing, as in real tennis.</p>
 <figure>
   <img src="img/face_mapping.svg" alt="Chart: return angle against face angle, linear and S-curve">
-  <figcaption>Figure 9. Return angle from the strings' face: the S-curve we use, and a linear mapping of the same
+  <figcaption>Figure 8. Return angle from the strings' face: the S-curve we use, and a linear mapping of the same
   range for comparison.</figcaption>
 </figure>
 <p><b>Tried first:</b> linear mappings. A steep one (0.5 × face) sent most swings wide (73% in). In the emulator, with
@@ -323,7 +319,7 @@ of return near straight against 7.7 ms.</p>
 </ul>
 <figure>
   <img src="img/trajectory.svg" alt="Side view of emulated ball flights over the net">
-  <figcaption>Figure 10. Three emulated returns, side view. A soft swing (548 °/s, power 0.13) crosses 1.6 m above
+  <figcaption>Figure 9. Three emulated returns, side view. A soft swing (548 °/s, power 0.13) crosses 1.6 m above
   the net and lands 7.2 m inside the far baseline; a full one (1496 °/s) crosses 1.4 m above and lands 1.6 m inside.
   The middle one (1091 °/s) is volleyed by player 2 at 15.2 m. All clear the net + 0.3 m floor with room to
   spare.</figcaption>
@@ -358,20 +354,20 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
       scripted stroke that meets the ball: fully after a hit, and before it as much as the real racket is swinging. A
       racket held still stays the remote's, so a ball you let go passes it by.</li>
       <li><b>Strings toward the shot.</b> Just after a hit, the drawn racket turns about the middle of its strings
-      (which stay on the ball) to face where the ball went, up to 35° (Figure 12).</li>
+      (which stay on the ball) to face where the ball went, up to 35° (Figure 11).</li>
     </ul></li>
   <li><b>HUD.</b> The score box sits across the divider. At the bottom of each half: that player's link state and
   their last hit's turn rate, timing and face angle, so players learn what the game measured.</li>
 </ul>
 <figure>
   <img src="img/camera.svg" alt="Side-view diagram of the split-screen camera over the court, with the projection formula and the court as one half draws it">
-  <figcaption>Figure 11. Each player's camera to scale: 2.4 m behind the baseline, 10.8 m up, tilted 46°,
+  <figcaption>Figure 10. Each player's camera to scale: 2.4 m behind the baseline, 10.8 m up, tilted 46°,
   f = 330 px, seeing the ground from about 1 m behind the near baseline to past the far one. The inset draws the court
   with the same projection; player 2's view is the same camera with the court turned 180°.</figcaption>
 </figure>
 <figure>
   <img class="pixel" src="img/contact_strip.png" alt="Six frames: the racket swings into the ball, the ball leaves along the strings">
-  <figcaption>Figure 12. Six emulated frames around a hit, about 17 ms apart, cropped from player 1's half of the split
+  <figcaption>Figure 11. Six emulated frames around a hit, about 17 ms apart, cropped from player 1's half of the split
   screen. The racket meets the ball, which leaves at −17.6° along the strings.</figcaption>
 </figure>
 
@@ -488,7 +484,7 @@ what came from the course demos or our labs (see Appendix B).</p>
 <h3>Accuracy</h3>
 <figure>
   <img src="img/turnaround.svg" alt="Scatter chart: across swing timings, every hit turned the ball around close to the contact">
-  <figcaption>Figure 13. Where the ball turned around, across swing timings (emulated). All 38 hits, from 140 ms
+  <figcaption>Figure 12. Where the ball turned around, across swing timings (emulated). All 38 hits, from 140 ms
   early to 100 ms late, turned it within 0.29 m of the planned contact, inside the 0.4 m limit.</figcaption>
 </figure>
 <ul>
