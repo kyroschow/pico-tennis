@@ -2,11 +2,12 @@
 
 ECE 5730 final project: two-player motion-controlled tennis.
 
-- **Remotes** (Pico W + MPU6050 + serve button + haptic motor) detect swings
-  and send them over Bluetooth LE.
+- **Remotes** (Pico W + MPU6050 + serve button) detect swings and send them
+  over Bluetooth LE.
 - The **console** (Pico 2 W) connects to both remotes, plays the game, draws it
-  on a VGA monitor, plays sound through a DAC, and buzzes the remote that hits
-  the ball.
+  on a split-screen VGA monitor, and plays sound through a DAC. It also sends a
+  haptic buzz to the remote that hits the ball, but no vibration motor is fitted
+  (the part we bought was wrong), so GP14 on the remotes drives nothing.
 
 ```
 remotes (Pico W) --BLE notifications: swings, serve, poses--> console (Pico 2 W) --> VGA + speaker

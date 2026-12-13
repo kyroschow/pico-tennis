@@ -1,7 +1,7 @@
 # Firmware
 
-Two handheld **remotes** (Pico W, RP2040: MPU6050 + serve button + haptic motor)
-send swings over Bluetooth LE to the **console** (Pico 2 W, RP2350). The
+Two handheld **remotes** (Pico W, RP2040: MPU6050 + serve button; the haptic
+output on GP14 has no motor fitted) send swings over Bluetooth LE to the **console** (Pico 2 W, RP2350). The
 console connects to both remotes, runs the game (`game/`), draws it on VGA,
 plays sound through a DAC, and buzzes the hitter's remote.
 
@@ -89,7 +89,7 @@ Once a second, the console prints:
 | MPU6050 SDA / SCL (I2C0) | 8 / 9 |
 | MPU6050 VCC / GND | 10 / GND (GP10 powers the IMU, so the serve button can power-cycle it) |
 | Serve button to GND (internal pull-up) | 15 |
-| Haptic motor driver input | 14 |
+| Haptic output (no motor fitted: the part we bought was wrong) | 14 |
 | IMU ISR timing (scope) | 2 |
 | UART0 TX / RX | 0 / 1 |
 

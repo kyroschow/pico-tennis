@@ -6,9 +6,10 @@ Schematics of the hardware outside the Picos, for the report's appendix
     python3 tools/schematics.py
 
 Drawn from the pin assignments in the firmware (remote/remote.c,
-remote/mpu6050.h, console/console.c, console/sound.c, console/VGA/). Parts
-the firmware can't tell us (the haptic driver transistor, its resistor, the
-flyback diode, the battery) are drawn as generic symbols marked "confirm".
+remote/mpu6050.h, console/console.c, console/sound.c, console/VGA/). The
+remotes have no vibration motor (we bought the wrong part), so GP14's haptic
+output drives nothing and isn't drawn. The battery, which the firmware can't
+tell us about, is a generic symbol marked "confirm".
 Each Pico is a block showing only the pins used: GPIO name, physical pin in
 parentheses.
 """
@@ -107,30 +108,6 @@ class Sheet:
         self.wire((m, y - 9), (m, y - 19))
         self.wire((m - 6, y - 19), (m + 6, y - 19))
 
-    def npn(self, cx, cy, cls="w"):
-        """Generic NPN in a circle; returns (base, collector, emitter) terminals"""
-        self.add(f'<circle class="{cls}" cx="{cx}" cy="{cy}" r="20"/>')
-        bx = cx - 6
-        self.wire((bx, cy - 11), (bx, cy + 11), cls=cls)
-        self.wire((cx - 26, cy), (bx, cy), cls=cls)
-        self.wire((bx, cy - 5), (cx + 8, cy - 15), (cx + 8, cy - 26), cls=cls)
-        self.wire((bx, cy + 5), (cx + 8, cy + 15), (cx + 8, cy + 26), cls=cls)
-        # Emitter arrow, pointing out
-        self.add(f'<path d="M{cx + 8},{cy + 15} l-8,-1 l4,-6 z" class="{"cf" if cls == "cw" else "dot"}"/>')
-        return (cx - 26, cy), (cx + 8, cy - 26), (cx + 8, cy + 26)
-
-    def motor(self, cx, cy, r=15):
-        self.add(f'<circle class="w" cx="{cx}" cy="{cy}" r="{r}"/>')
-        self.text(cx, cy + 5, "M", "t1 hd", "middle")
-
-    def diode_up(self, x, y1, y2, cls="cw"):
-        """Diode from y2 (anode, bottom) to y1 (cathode, top), 16 px body"""
-        m = (y1 + y2) / 2
-        self.wire((x, y2), (x, m + 7), cls=cls)
-        self.wire((x, m - 7), (x, y1), cls=cls)
-        self.add(f'<path class="{cls}" style="stroke-dasharray:none" '
-                 f'd="M{x - 7},{m + 7} L{x + 7},{m + 7} L{x},{m - 6} Z M{x - 7},{m - 7} L{x + 7},{m - 7}"/>')
-
     def battery_v(self, x, y1, y2, cls="w"):
         """Two-cell battery from y1 (+, top) to y2 (-, bottom)"""
         m = (y1 + y2) / 2
@@ -141,10 +118,6 @@ class Sheet:
             self.add(f'<path class="{cls}" style="stroke-width:{sw};stroke-dasharray:none" '
                      f'd="M{x - half},{yy} L{x + half},{yy}"/>')
         self.text(x - 20, m - 14, "+", "t1 small", "middle")
-
-    def supply(self, x, y):
-        """Supply rail terminal (a bar) at the top of a wire from (x, y)"""
-        self.wire((x - 9, y), (x + 9, y))
 
     def nc(self, x, y):
         self.wire((x - 4, y - 4), (x + 4, y + 4))
@@ -160,24 +133,23 @@ class Sheet:
 
 
 def remote():
-    s = Sheet(760, 480)
+    s = Sheet(760, 350)
     s.text(16, 26, "Remote (one per player): Raspberry Pi Pico W", "t1 big")
 
     # Pico W block: pins used (physical pin numbers from the Pico W pinout)
-    px, py, pw, ph = 220, 78, 150, 350
+    px, py, pw, ph = 220, 78, 150, 230
     R = px + pw
     s.block(px, py, pw, ph, "U1 Raspberry Pi Pico W (RP2040)", "pico")
     y_vsys, y_gndl = 120, 220
     s.pin_l(px, y_vsys, "VSYS", 39)
     s.pin_l(px, y_gndl, "GND")
     y_sda, y_scl, y_vcc, y_gnd = 110, 135, 160, 185
-    y_btn, y_hap = 270, 390
+    y_btn = 270
     s.pin_r(R, y_sda, "GP8", 11)
     s.pin_r(R, y_scl, "GP9", 12)
     s.pin_r(R, y_vcc, "GP10", 14)
     s.pin_r(R, y_gnd, "GND")
     s.pin_r(R, y_btn, "GP15", 20)
-    s.pin_r(R, y_hap, "GP14", 19)
 
     # MPU6050 breakout on I2C0
     mx, mw = 540, 140
@@ -196,37 +168,6 @@ def remote():
     s.text(455, y_btn - 44, "S1 serve button", "t1 small", "middle")
     s.text(455, y_btn - 28, "12 mm tactile, active low", "t2 small", "middle")
 
-    # Haptic motor driver: GP14 high turns the transistor on
-    qx, qy = 580, y_hap
-    base, coll, emit = s.npn(qx, qy, cls="cw")
-    s.wire((R, y_hap), (418, y_hap))
-    s.resistor_h(418, 478, y_hap, "R1 (confirm value)", cls="cw", label_cls="cf small")
-    s.wire((478, y_hap), base)
-    s.text(qx + 30, qy - 8, "Q1 NPN or N-MOSFET", "cf small")
-    s.text(qx + 30, qy + 8, "(confirm part)", "cf small")
-    s.gnd(emit[0], emit[1])
-    cx = coll[0]
-    my = 318
-    s.motor(cx, my)
-    s.wire((cx, my + 15), coll)
-    top = 282
-    s.wire((cx, my - 15), (cx, top))
-    s.supply(cx, top)
-    s.text(cx + 16, top - 2, "+V supply", "cf small")
-    s.text(cx + 16, top + 13, "(VSYS or 3V3? confirm)", "cf small")
-    s.text(cx + 22, my - 2, "M1 vibration motor", "t1 small")
-    s.text(cx + 22, my + 13, "Adafruit 1201", "t2 small")
-    # Flyback diode across the motor, cathode to +V
-    dx = cx - 46
-    n_top, n_bot = my - 26, my + 26
-    s.wire((cx, n_top), (dx, n_top), cls="cw")
-    s.wire((cx, n_bot), (dx, n_bot), cls="cw")
-    s.dot(cx, n_top)
-    s.dot(cx, n_bot)
-    s.diode_up(dx, n_top, n_bot)
-    s.text(dx - 10, my - 2, "D1 flyback", "cf small", "end")
-    s.text(dx - 10, my + 13, "(confirm fitted)", "cf small", "end")
-
     # Battery to VSYS
     bx = 92
     s.wire((px, y_vsys), (bx, y_vsys))
@@ -238,12 +179,12 @@ def remote():
     s.wire((px, y_gndl), (180, y_gndl))
     s.gnd(180, y_gndl)
 
-    s.text(16, 462, "Common ground. Not drawn: GP2 (IMU ISR timing, scope), GP0/1 (UART debug), "
-           "USB (programming).", "t2 small")
-    s.save("schematic_remote.svg", "Remote schematic: Pico W, MPU6050, serve button, haptic motor driver, battery",
+    s.text(16, 322, "Common ground. Not drawn: GP14 (haptic output in the firmware; no motor fitted), GP2 (IMU ISR "
+           "timing, scope),", "t2 small")
+    s.text(16, 338, "GP0/1 (UART debug), USB (programming).", "t2 small")
+    s.save("schematic_remote.svg", "Remote schematic: Pico W, MPU6050, serve button, battery",
            "Pico W GP8 and GP9 to MPU6050 SDA and SCL on I2C0; GP10 powers the MPU6050; GP15 to a pushbutton "
-           "to ground with the internal pull-up; GP14 through a resistor to a transistor that switches the "
-           "vibration motor; battery to VSYS. Parts marked confirm are not known from the firmware.")
+           "to ground with the internal pull-up; battery to VSYS. The battery is marked confirm.")
 
 
 def console():
@@ -253,7 +194,7 @@ def console():
     px, py, pw, ph = 270, 78, 200, 302
     R = px + pw
     s.block(px, py, pw, ph, "U2 Raspberry Pi Pico 2 W (RP2350)", "pico")
-    s.text(px + pw / 2, py + ph - 12, "powered over USB (confirm)", "cf small", "middle")
+    s.text(px + pw / 2, py + ph - 12, "powered over USB", "t2 small", "middle")
 
     # MCP4822 on SPI0 (channel B drives the jack; LDAC is not driven by firmware)
     y_vdd, y_cs, y_sck, y_sdi, y_vss = 130, 160, 190, 220, 250
@@ -292,7 +233,9 @@ def console():
     s.wire((jx, y_s), (50, y_s))
     s.gnd(50, y_s)
     s.text(jx + jw + 10, y_t + 4, "to powered speaker", "t2 small")
-    s.text(jx + jw + 10, y_r + 4, "ring: tied to tip? (confirm)", "cf small")
+    s.wire((jx, y_r), (jx - 18, y_r))
+    s.nc(jx - 18, y_r)
+    s.text(jx + jw + 10, y_r + 4, "ring: floating (mono on the tip)", "t2 small")
 
     # VGA: sync direct, colours through series resistors (green is two bits)
     y_hs, y_vs, y_g0, y_g1, y_b, y_r1, y_gnd = 110, 140, 180, 210, 250, 290, 340
