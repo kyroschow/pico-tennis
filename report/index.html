@@ -121,8 +121,8 @@ optimizations, the DDS sound code from Lab 1, and the Bluetooth LE GATT server a
   software floating point on the RP2040, inside the 1 ms sample period.</li>
   <li><b>Judging on the console, from a stream.</b> Instead of the remote deciding "a swing happened", it streams the
   racket's state and the console decides, because only the console knows where the ball is (Section 3.5).</li>
-  <li><b>Split screen.</b> One full-width view from behind player 1 gave player 2 a view of the court from the
-  "wrong" end. Two half-width views are fairer, at the cost of drawing the scene twice per frame.</li>
+  <li><b>Split screen.</b> Each player gets their own view from behind themselves, which is fair to both, at the
+  cost of drawing the scene twice per frame.</li>
 </ul>
 
 <h3>Patents, copyrights and trademarks</h3>
@@ -338,12 +338,13 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
 <ul>
   <li><b>Split screen.</b> Player 1's view fills the left half, player 2's the right. Player 2's view turns the court
   180° about its centre (x → −x, y → 23.77 m − y) and then uses the same camera, so both players see the court from
-  behind themselves. A half is portrait (320 × 480), so its camera is higher and steeper than the full-width one,
-  like a broadcast camera: 10.8 m up, tilted 46°, focal length 330 px, against 7 m, 30° and 500 px for one full-width
-  view (<code>SPLIT_VIEW 0</code> restores it). Every line and fill is clipped to its half.</li>
-  <li><b>Camera.</b> The projection is in Section 2. If a player backs up behind the baseline the camera eases back
-  with them (0.35 s time constant), and it tilts up so the far player's head and raised racket (2.1 m) stay in
-  view.</li>
+  behind themselves. Every line and fill is clipped to its half.</li>
+  <li><b>Camera and projection.</b> Each half is portrait (320 × 480), so its camera sits high and steep, like a
+  broadcast camera: 2.4 m behind the baseline, 10.8 m up, tilted 46° down, focal length 330 px (±36° vertically),
+  which fits the singles court from just behind the near baseline to the far player. Every point is projected with the
+  pinhole formula in Section 2, offset to its half (x<sub>0</sub> = 0 or 320, w = 320). If a player backs up behind
+  the baseline the camera eases back with them (0.35 s time constant), and it tilts up so the far player's head and
+  raised racket (2.1 m) stay in view.</li>
   <li><b>Painter's algorithm.</b> Each frame draws back to front: court and lines, shadows, everything beyond the
   net, the net mesh (1 m strands, so the far half doesn't blur into a band), everything in front of it, then the
   HUD. The driver's line and triangle calls don't clip negative coordinates, so filled shapes go through our own
@@ -358,26 +359,20 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
       scripted stroke that meets the ball: fully after a hit, and before it as much as the real racket is swinging. A
       racket held still stays the remote's, so a ball you let go passes it by.</li>
       <li><b>Strings toward the shot.</b> Just after a hit, the drawn racket turns about the middle of its strings
-      (which stay on the ball) to face where the ball went, up to 35° (Figure 13).</li>
+      (which stay on the ball) to face where the ball went, up to 35° (Figure 12).</li>
     </ul></li>
   <li><b>HUD.</b> The score box sits across the divider. At the bottom of each half: that player's link state and
   their last hit's turn rate, timing and face angle, so players learn what the game measured.</li>
 </ul>
 <figure>
-  <img src="img/camera.svg" alt="Side-view diagram of the split-view and single-view cameras over the court">
-  <figcaption>Figure 11. The two cameras to scale. Split screen: 2.4 m behind the baseline, 10.8 m up, tilted 46°,
-  f = 330 px, ±36° vertical view per 320×480 half. Single view: 6 m behind, 7 m up, 30°, f = 500 px, ±25.6°. Both
-  see the ground from about 1 m behind the near baseline to past the far one; the insets draw the court with the same
-  projection.</figcaption>
-</figure>
-<figure>
-  <img class="pixel" src="img/screen_single.png" alt="The earlier single full-width view from behind player 1">
-  <figcaption>Figure 12. The earlier single full-width view from behind player 1 (<code>SPLIT_VIEW 0</code>), for
-  comparison with Figure 1.</figcaption>
+  <img src="img/camera.svg" alt="Side-view diagram of the split-screen camera over the court, with the projection formula and the court as one half draws it">
+  <figcaption>Figure 11. Each player's camera to scale: 2.4 m behind the baseline, 10.8 m up, tilted 46°,
+  f = 330 px, seeing the ground from about 1 m behind the near baseline to past the far one. The inset draws the court
+  with the same projection; player 2's view is the same camera with the court turned 180°.</figcaption>
 </figure>
 <figure>
   <img class="pixel" src="img/contact_strip.png" alt="Six frames: the racket swings into the ball, the ball leaves along the strings">
-  <figcaption>Figure 13. Six emulated frames around a hit, about 17 ms apart, cropped from player 1's half of the split
+  <figcaption>Figure 12. Six emulated frames around a hit, about 17 ms apart, cropped from player 1's half of the split
   screen. The racket meets the ball, which leaves at −17.6° along the strings.</figcaption>
 </figure>
 
@@ -477,7 +472,7 @@ what came from the course demos or our labs (see Appendix B).</p>
 
 <h3>Speed of execution</h3>
 <ul>
-  <li><b>Console:</b> 59–60 fps with both cores busy. With the single view, the slowest frame (game step and drawing)
+  <li><b>Console:</b> 59–60 fps with both cores busy. Before the split screen, the slowest frame (game step and drawing)
   was 7–9 ms against a 16.7 ms budget, with no overruns, in the logs while playing. Drawing two views costs 1.61× one on the laptop
   (31.6 µs against 19.6 µs per frame, 20,000 frames of an automatic rally). <span class="todo" style="display:inline-block;margin:0">TODO: record
   <code>frame max</code> and <code>overruns</code> from the console log with the split screen.</span></li>
@@ -492,7 +487,7 @@ what came from the course demos or our labs (see Appendix B).</p>
 <h3>Accuracy</h3>
 <figure>
   <img src="img/turnaround.svg" alt="Scatter chart: across swing timings, every hit turned the ball around close to the contact">
-  <figcaption>Figure 14. Where the ball turned around, across swing timings (emulated). All 38 hits, from 140 ms
+  <figcaption>Figure 13. Where the ball turned around, across swing timings (emulated). All 38 hits, from 140 ms
   early to 100 ms late, turned it within 0.29 m of the planned contact, inside the 0.4 m limit.</figcaption>
 </figure>
 <ul>
