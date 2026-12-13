@@ -285,12 +285,12 @@ and judging on the console fixed both.</p>
 </ul>
 <p>The strings turn with the swing, about 10° per 10 ms at 1000 °/s, so the face angle already includes the
 timing. The S-curve, <code>0.24 · 75° · (0.35 u + 0.65 u³)</code> with u = face/75°, is flat near a square face, so
-small timing errors still go in, and steeper toward the sides, reaching about ±17.5°. The ball follows the real
+small timing errors still go in, and steeper toward the sides, reaching ±18° at a 75° face (about ±17.5° in emulated returns). The ball follows the real
 strings less closely as a result; players steer mostly by timing, as in real tennis.</p>
 <figure>
-  <img src="img/face_mapping.svg" alt="Chart: return angle against face angle, linear and S-curve">
-  <figcaption>Figure 8. Return angle from the strings' face: the S-curve we use, and a linear mapping of the same
-  range for comparison.</figcaption>
+  <img src="img/face_mapping.svg" alt="Chart: return angle against the strings' face angle, an S-curve that is flat near zero and reaches plus or minus 18 degrees at a 75 degree face">
+  <figcaption>Figure 8. The return mapping: return angle from the strings' face at the hit. Flat near a square face,
+  steeper toward the sides, and capped at ±18° once the face is turned 75° or more.</figcaption>
 </figure>
 <p><b>Tried first:</b> linear mappings. A steep one (0.5 × face) sent most swings wide (73% in). In the emulator, with
 the same 40 human-like swings, a gentler linear one landed 87% in and the S-curve 94%, with 14.0 ms of timing per 2°
