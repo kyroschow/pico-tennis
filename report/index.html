@@ -16,7 +16,13 @@
     <p class="soundbite">Swing the racket handle, and the ball comes back where you aimed it: a two-player, split-screen
     tennis game on VGA, played with motion-sensing Pico W remotes over Bluetooth LE.</p>
     <p class="team">Francesca Carnovale <span>fc398</span> · Chi Chow <span>cc3252</span> · Patrick Hsu <span>yh2464</span></p>
-    <div class="todo">TODO: embed the demo video here (the YouTube permission in Appendix A refers to it).</div>
+    <figure class="hero-video">
+      <video controls preload="metadata" playsinline poster="video/demo_poster.jpg">
+        <source src="video/demo.mp4" type="video/mp4">
+        <a href="video/demo.mp4">Download the demo video (MP4)</a>
+      </video>
+      <figcaption>Demo video (3 min). Also on <a href="https://www.youtube.com/watch?v=g_I_Zp5VUK4">YouTube</a>.</figcaption>
+    </figure>
     <div class="stats">
   <div class="stat"><b>60 fps</b><span>console frame rate, both cores busy, 0 overruns</span></div>
   <div class="stat"><b>~101/s</b><span>packets per remote (100 poses + status), 0 dropped</span></div>
@@ -53,10 +59,12 @@ computer, so one person can play against it.</p>
 VGA driver, double buffering and two-core split run the display. Lab 3's MPU6050 sampling and accelerometer/gyro
 fusion grew into the remote's 3D orientation filter.</p>
 <figure>
-  <img class="pixel" src="img/screen.png" alt="The console's split-screen VGA output: two views of a tennis court, each from behind one player, with the ball in play">
-  <figcaption>Figure 1. The console's VGA output (640×480, 16 colours), drawn by the console's own
-  <code>render.c</code>: player 1's view on the left, player 2's on the right. The score sits across the divider;
-  each half shows its player's last hit and link state at the bottom.</figcaption>
+  <video class="pixel" src="img/intro_loop.mp4" poster="img/intro_loop.png" autoplay muted loop playsinline
+         aria-label="The console's split-screen VGA output: the computer serves and rallies against itself, each half of the screen following one player from behind"></video>
+  <figcaption>Figure 1. The console's VGA output (640×480, 16 colours) with no remotes connected, so the computer
+  plays both sides: the serve and about ten seconds of the rally, drawn frame by frame by the console's own
+  <code>render.c</code> in our laptop emulator. Player 1's view is on the left, player 2's on the right. The score
+  sits across the divider; each half shows its player's last hit and link state at the bottom.</figcaption>
 </figure>
 </section>
 <section class="chapter" aria-labelledby="high-level">

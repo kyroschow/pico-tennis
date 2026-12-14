@@ -106,6 +106,10 @@ math[display="block"] { display: block math; margin: 16px 0 8px; padding: 18px 2
 figure { margin: 28px 0; }
 figure img { width: 100%; display: block; border-radius: 12px; border: 1px solid var(--grid); background: var(--surface-1); }
 figure img.pixel { image-rendering: pixelated; }
+figure video { width: 100%; display: block; border-radius: 12px; border: 1px solid var(--grid); background: #000; }
+figure video.pixel { image-rendering: pixelated; aspect-ratio: 4 / 3; }
+.hero-video { margin: 0 0 8px; max-width: 900px; }
+.hero-video video { aspect-ratio: 16 / 9; }
 figcaption { color: var(--text-secondary); font-size: 14px; line-height: 1.5; margin-top: 10px; }
 figure.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 figure.pair figcaption { grid-column: 1 / -1; }
