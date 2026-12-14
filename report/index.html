@@ -142,17 +142,18 @@ and schematics are in Appendix C.</p>
   <li><b>Remote</b> (×2): a Pico W, an MPU6050 breakout on I2C0 (GP8 SDA, GP9 SCL, 400 kHz), a serve button to
   ground on GP15 (internal pull-up). The MPU6050 is powered
   from GP10 rather than 3V3, so the firmware can power-cycle an IMU that stops answering. The Pico, the IMU breakout and the
-  button are held on a 3D-printed racket handle with double-sided tape; battery powered. We planned a vibration motor for haptic feedback, but the part we bought
+  button are held on a 3D-printed racket handle with double-sided tape. Each remote runs from a 3.7 V single-cell
+  LiPo into VSYS. We planned a vibration motor for haptic feedback, but the part we bought
   (Adafruit 1201, Digi-Key 1528-1177-ND) was the wrong component, so no motor is fitted (Section 3.9).</li>
   <li><b>Console</b>: a Pico 2 W driving a VGA connector through the course's resistor network (GP16 HSYNC, GP17
   VSYNC, GP18–21 green low, green high, blue, red) and an MCP4822 DAC on SPI0 (GP5 CS, GP6 SCK, GP7 SDI), channel B
   to a 3.5 mm jack and powered speakers.</li>
 </ul>
 <figure>
-  <img src="img/schematic_remote.svg" alt="Schematic: a Raspberry Pi Pico W. GP8 and GP9 go to the MPU6050's SDA and SCL, GP10 to its VCC. GP15 goes through a pushbutton to ground. A battery feeds VSYS.">
+  <img src="img/schematic_remote.svg" alt="Schematic: a Raspberry Pi Pico W. GP8 and GP9 go to the MPU6050's SDA and SCL, GP10 to its VCC. GP15 goes through a pushbutton to ground. A 3.7 V single-cell LiPo feeds VSYS.">
   <figcaption>Figure 3a. Remote schematic (one per player). The MPU6050 is on I2C0 and powered from GP10, so the
-  firmware can power-cycle it. The serve button pulls GP15 to ground (internal pull-up). The battery (in red) is not
-  documented in the firmware and must be confirmed.</figcaption>
+  firmware can power-cycle it. The serve button pulls GP15 to ground (internal pull-up). A 3.7 V single-cell LiPo
+  powers the board through VSYS.</figcaption>
 </figure>
 <figure>
   <img src="img/schematic_console.svg" alt="Schematic: a Raspberry Pi Pico 2 W. GP16 and GP17 go to VGA HSYNC and VSYNC; GP18 through 470 ohms and GP19 through 330 ohms join at VGA green; GP20 and GP21 go through 330 ohms to blue and red. An MCP4822 DAC on GP5, GP6 and GP7 drives the tip of a 3.5 mm jack from output B.">
@@ -160,7 +161,6 @@ and schematics are in Appendix C.</p>
   through series resistors (green is two bits, 470 Ω and 330 Ω, joined at the connector). The MCP4822 DAC is on
   SPI0; its channel B drives the 3.5 mm jack's tip, and LDAC is tied to ground.</figcaption>
 </figure>
-<div class="todo">TODO: confirm the battery on the boards: type, voltage, and that it feeds VSYS.</div>
 
 <h3 id="ble">3.2 Bluetooth LE link</h3>
 <p>Each remote is a <b>peripheral and GATT server</b>, as in the course's server demo, advertising "PicoTennis P1" or
@@ -512,7 +512,9 @@ what came from the course demos or our labs (see Appendix B).</p>
   out of the swing.</li>
   <li>The parts are held on with double-sided tape, so they should be pressed down and checked before playing; a board
   that comes loose in a swing could hit someone, and one that shifts changes the mount the game assumes.</li>
-  <li>The remotes are wireless and battery powered at low voltage, with no mains wiring.</li>
+  <li>The remotes are wireless and run from a 3.7 V single-cell LiPo, with no mains wiring. A LiPo can catch
+  fire if it is punctured, crushed or shorted, so the cell should be held securely on the handle and charged
+  with a proper LiPo charger.</li>
 </ul>
 
 <h3>Usability</h3>
@@ -597,7 +599,7 @@ proposal's estimates.</div>
   <tr><td>MPU6050 IMU breakout</td><td>2</td><td>$12.95</td><td>lab</td></tr>
   <tr><td>Tactile pushbutton, 12 mm (serve)</td><td>2</td><td>$0.89</td><td></td></tr>
   <tr><td>Vibration motor (Adafruit 1201, Digi-Key 1528-1177-ND)</td><td>2</td><td>$1.95</td><td>bought, not fitted: wrong part</td></tr>
-  <tr><td>Batteries</td><td>2–4</td><td>$1</td><td></td></tr>
+  <tr><td>LiPo battery, 3.7 V single cell</td><td>2</td><td>TODO</td><td>one per remote, into VSYS</td></tr>
   <tr><td>MCP4822 DAC</td><td>1</td><td>$4.50</td><td>lab</td></tr>
   <tr><td>3.5 mm audio jack</td><td>1</td><td>$1.07</td><td>lab</td></tr>
   <tr><td>VGA connector and resistors</td><td>1</td><td>$0.50</td><td>lab</td></tr>
