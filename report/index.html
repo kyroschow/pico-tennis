@@ -134,18 +134,21 @@ of the face, plus up to ±5° for timing (Section 3.6):</p>
 
 <h3 id="hardware-and-software-trade-offs">Hardware and software trade-offs</h3>
 <ul>
-  <li><b>Bluetooth LE instead of WiFi.</b> The proposal used UDP over WiFi with the console as access point, and we
-  built that first. In the lab, the 2.4 GHz channels were crowded and we lost packets. UDP needed resends, heartbeats
-  and duplicate filtering, and a remote sometimes joined without getting an address. BLE hops channels, acknowledges
-  and resends every packet in its link layer, and reports a lost link by itself (Section 3.2).</li>
-  <li><b>VGA instead of a browser.</b> The proposal left open drawing the game in a browser served by the console. We
-  built that as a prototype (TypeScript and Three.js), then moved everything onto the console once we had a Pico 2 W:
+  <li><b>Bluetooth LE instead of WiFi.</b> The remotes talk to the console over Bluetooth LE, not the proposal's UDP
+  over WiFi with the console as access point. We built WiFi first, but with the Pico inside the racket handle, or
+  covered by the player's hand, the link dropped packets, and UDP needed resends, heartbeats and duplicate filtering on
+  top. Switching to BLE fixed the drops: it hops channels, acknowledges and resends every packet in its link layer,
+  and reports a lost link by itself (Section 3.2).</li>
+  <li><b>VGA instead of a browser.</b> The console draws the game on a VGA monitor itself. The proposal left open
+  drawing it in a browser served by the console, and we built that as a prototype (TypeScript and Three.js), then
+  moved everything onto the console once we had a Pico 2 W:
   double-buffered 640×480 VGA needs 2 × 153.6 KB, more than the RP2040 has, and the RP2350's 520 KB holds it. Its FPU
   also runs the game's floating-point physics.</li>
-  <li><b>Pico W remotes.</b> The proposal planned Pico 2 W boards everywhere. Only the console needs the RP2350's
-  memory, so the remotes are Pico W (RP2040) boards.</li>
-  <li><b>Judging on the console, from a stream.</b> Instead of the remote deciding "a swing happened", it streams the
-  racket's state and the console decides, because only the console knows where the ball is (Section 3.5).</li>
+  <li><b>Pico W remotes.</b> The remotes are Pico W (RP2040) boards, because only the console needs the RP2350's
+  memory; the proposal planned Pico 2 W boards everywhere.</li>
+  <li><b>Judging on the console, from a stream.</b> The remote streams the racket's state and the console decides
+  every hit, because only the console knows where the ball is; the remote doesn't decide on its own that "a swing
+  happened" (Section 3.5).</li>
   <li><b>Split screen.</b> Each player gets their own view from behind themselves, which is fair to both, at the
   cost of drawing the scene twice per frame.</li>
 </ul>
@@ -196,23 +199,23 @@ connections at once, which neither demo does. The service has two characteristic
 Both sides build from the same <code>.gatt</code> file, so the handles are fixed at compile time and the console
 skips service discovery.</p>
 <ul>
-  <li><b>One packet, 20 bytes.</b> BLE's default ATT MTU of 23 bytes leaves exactly 20 bytes of payload per
-  notification, which is the size of our packet, so there is no MTU exchange. Types: a <b>pose</b> every 10 ms, a
+  <li><b>One packet, 20 bytes.</b> Every message travels in one 20-byte packet, exactly the payload a notification
+  carries at BLE's default ATT MTU of 23 bytes, so there is no MTU exchange. Types: a <b>pose</b> every 10 ms, a
   <b>swing</b> at a swing's peak, a <b>button</b> press (serve) or 5 s hold (align), and a <b>status</b> once a second
   (uptime, reset cause, IMU state, ISR time, RSSI).</li>
   <li><b>Connection parameters.</b> The console asks for a 7.5 ms interval (the BLE minimum), no peripheral latency
   and a 1 s supervision timeout, so a pose waits at most 7.5 ms and a remote that drops goes to the computer player
   within 1 s.</li>
-  <li><b>Sending.</b> BTstack sends when the radio is ready, not on demand: the remote queues a packet and sends it in
-  the <code>ATT_EVENT_CAN_SEND_NOW</code> callback. Swings and button presses go before poses, and a pose still
-  waiting is replaced by a newer one.</li>
-  <li><b>Cores.</b> BTstack runs in the CYW43 driver's background interrupt on core 0 on both boards. On the console
+  <li><b>Sending.</b> The remote queues each packet and sends it from the <code>ATT_EVENT_CAN_SEND_NOW</code>
+  callback, because BTstack sends when the radio is ready, not on demand. Swings and button presses go before poses,
+  and a pose still waiting is replaced by a newer one.</li>
+  <li><b>Cores.</b> Bluetooth runs on core 0 on both boards, in the CYW43 driver's background interrupt. On the console
   the notification callback copies packets into a ring, and every pose goes to core 1 through a queue. Core 1 calls
   <code>flash_safe_execute_core_init()</code> first: BTstack stores keys in flash, and without it core 0 asserted
   and stopped.</li>
-  <li><b>A common clock.</b> Pose times are on the remote's clock. The console keeps a per-remote offset from the
-  least-delayed packet seen, creeping 1 ms per second to follow crystal drift. That puts every racket sample on the
-  game's clock, typically 10–30 ms after it was measured.</li>
+  <li><b>A common clock.</b> The console converts each pose's time from the remote's clock to the game's, with a
+  per-remote offset taken from the least-delayed packet seen and creeping 1 ms per second to follow crystal drift.
+  Every racket sample then sits on the game's clock, typically 10–30 ms after it was measured.</li>
 </ul>
 <figure>
   <img src="img/ble_packet.svg" alt="The 20-byte packet, byte by byte: header, remote clock, quaternion in Q14, maximum turn rate, flags">
@@ -224,15 +227,16 @@ skips service discovery.</p>
 
 <h3 id="orientation">3.3 Orientation on the remote</h3>
 <ul>
-  <li><b>Sampling.</b> One 14-byte burst read of the MPU6050 per millisecond (accelerometer ±16 g, gyro ±2000 °/s,
-  digital low-pass off), in the PWM-wrap interrupt from the course's IMU demo (150 MHz / 25 / 6000 = 1 kHz).</li>
-  <li><b>Mahony filter.</b> Lab 3 needed one angle about a hinge; the racket needs its full 3D orientation to draw it
-  and to know where the strings face. The filter runs on every sample with K<sub>p</sub> = 1 and
+  <li><b>Sampling.</b> The remote reads the MPU6050 once a millisecond in one 14-byte burst (accelerometer ±16 g,
+  gyro ±2000 °/s, digital low-pass off), in the PWM-wrap interrupt from the course's IMU demo
+  (150 MHz / 25 / 6000 = 1 kHz).</li>
+  <li><b>Mahony filter.</b> The filter tracks the racket's full 3D orientation, which the game needs to draw the
+  racket and to know where the strings face (Lab 3 needed only one angle about a hinge). It runs on every sample with K<sub>p</sub> = 1 and
   K<sub>i</sub> = 0.02. The gravity correction is switched off whenever |a| is more than 0.1 g from 1 g or the
   racket turns faster than 300 °/s: during a swing the accelerometer measures the swing, not gravity.</li>
-  <li><b>Heading.</b> Gravity says nothing about heading, so heading comes from the gyro alone and is reset by an
-  alignment (Section 3.4).</li>
-  <li><b>Pose packets.</b> Every 10th sample becomes a pose packet. Between poses the remote keeps the largest
+  <li><b>Heading.</b> The heading comes from the gyro alone, since gravity says nothing about it, and an alignment
+  resets it (Section 3.4).</li>
+  <li><b>Pose packets.</b> The remote turns every 10th sample into a pose packet. Between poses it keeps the largest
   |gyro|, so a 1 ms spike isn't lost between 10 ms packets.</li>
 </ul>
 
@@ -315,15 +319,14 @@ of return near straight against 7.7 ms.</p>
 
 <h3 id="physics">3.7 Physics and player movement</h3>
 <ul>
-  <li><b>Court and ball.</b> A regulation court (23.77 m long, singles 8.23 m wide, net 0.914 m at the centre and
-  1.07 m at the posts) and a 3.3 cm ball. The ball moves by semi-implicit Euler at the fixed 1/60 s step: velocity
+  <li><b>Court and ball.</b> The game uses a regulation court (23.77 m long, singles 8.23 m wide, net 0.914 m at the
+  centre and 1.07 m at the posts) and a 3.3 cm ball. The ball moves by semi-implicit Euler at the fixed 1/60 s step: velocity
   gains g·Δt, then position gains v·Δt. A bounce keeps 75% of the vertical speed and 90% of the horizontal; the net
   keeps 20%.</li>
-  <li><b>Shots.</b> A shot is planned rather than integrated from a racket impulse: from the swing's power and
-  direction the game picks the landing point and flight time, and solves for the launch velocity that reaches it,
+  <li><b>Shots.</b> The game plans each shot instead of integrating it from a racket impulse: from the swing's power
+  and direction it picks the landing point and flight time, and solves for the launch velocity that reaches it,
   using T<sub>min</sub> (Section 2) so it clears the net by 0.3 m.</li>
-  <li><b>Contact planning.</b> When a shot is hit, the receiver runs the same integrator ahead to find where to meet
-  it: on the rise after the bounce at about 0.8 m high (never below 0.25 m) inside their half, or, inside the service
+  <li><b>Contact planning.</b> The receiver runs the same integrator ahead to find where to meet each shot: on the rise after the bounce at about 0.8 m high (never below 0.25 m) inside their half, or, inside the service
   line, a volley before the bounce (0.4–2.0 m high, no closer than 1.2 m to the net). The ball is met up to 1.2 m to
   the side of the body (less for a high ball, never under 0.4 m), on the forehand side unless it is clearly on the
   backhand side.</li>
@@ -351,8 +354,8 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
   <li><b>Split screen.</b> Player 1's view fills the left half, player 2's the right. Player 2's view turns the court
   180° about its centre (x → −x, y → 23.77 m − y) and then uses the same camera, so both players see the court from
   behind themselves. Every line and fill is clipped to its half.</li>
-  <li><b>Camera and projection.</b> Each half is portrait (320 × 480), so its camera sits high and steep, like a
-  broadcast camera: 2.4 m behind the baseline, 10.8 m up, tilted 46° down, focal length 330 px (±36° vertically),
+  <li><b>Camera and projection.</b> Each player's camera sits high and steep, like a broadcast camera, because each
+  half of the screen is portrait (320 × 480): 2.4 m behind the baseline, 10.8 m up, tilted 46° down, focal length 330 px (±36° vertically),
   which fits the singles court from just behind the near baseline to the far player. Every point is projected with the
   pinhole formula in Section 2, offset to its half (x<sub>0</sub> = 0 or 320, w = 320). If a player backs up behind
   the baseline the camera eases back with them (0.35 s time constant), and it tilts up so the far player's head and
@@ -364,14 +367,15 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
   <li><b>Players and ball.</b> A player is two shaded spheres (body and head) with a shadow on the court. The ball's
   radius shrinks with distance, as the proposal planned, but it is drawn at 0.12 m (larger than life) and at least
   2 px so it stays visible at the far baseline. Its shadow on the court shows its height.</li>
-  <li><b>The racket.</b> An oval head and a handle, drawn from the remote's orientation, rotated by the board's mount
-  and the heading alignment, as a spoke from the player's body (the remote gives orientation, not position).
+  <li><b>The racket.</b> The game draws an oval head and a handle from the remote's orientation, rotated by the
+  board's mount and the heading alignment, as a spoke from the player's body (the remote gives orientation, not
+  position).
     <ul>
-      <li><b>Contact assist.</b> Within 80 ms of a contact (fading over 150 ms), the drawn racket gives way to a
-      scripted stroke that meets the ball: fully after a hit, and before it as much as the player's handle is swinging. A
+      <li><b>Contact assist.</b> The drawn racket gives way to a scripted stroke that meets the ball within 80 ms of a
+      contact (fading over 150 ms): fully after a hit, and before it as much as the player's handle is swinging. A
       racket held still stays the remote's, so a ball you let go passes it by.</li>
-      <li><b>Strings toward the shot.</b> Just after a hit, the drawn racket turns about the middle of its strings
-      (which stay on the ball) to face where the ball went, up to 35° (Figure 10).</li>
+      <li><b>Strings toward the shot.</b> The drawn racket turns to face where the ball went just after a hit, up to
+      35°, pivoting about the middle of its strings so they stay on the ball (Figure 10).</li>
     </ul></li>
   <li><b>HUD.</b> The score box sits across the divider. At the bottom of each half: that player's link state and
   their last hit's turn rate, timing and face angle, so players learn what the game measured.</li>
@@ -390,7 +394,7 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
 
 <h3 id="sound">3.9 Sound</h3>
 <ul>
-  <li><b>Sound.</b> Lab 1's DDS: a 50 kHz timer interrupt on core 0 steps a 32-bit phase accumulator through a
+  <li><b>Sound.</b> The console plays its effects with Lab 1's DDS: a 50 kHz timer interrupt on core 0 steps a 32-bit phase accumulator through a
   256-entry sine table and writes the MCP4822 over SPI at 20 MHz. Each effect is a linear frequency sweep (or white
   noise from a xorshift generator) under a linear attack and decay: the hit is 1200 → 500 Hz over 60 ms, a bounce
   350 → 200 Hz over 50 ms, the net a 160 → 90 Hz "boing" over 0.5 s, and the crowd's cheer 1.8 s of noise, 400 ms
@@ -420,7 +424,8 @@ automatic rally is diffed before and after each game change.</p>
 
 <h3 id="didnt-work">3.12 What we tried instead</h3>
 <ul>
-  <li><b>WiFi (UDP)</b> instead of Bluetooth LE: packet loss in the crowded lab band (Section 2).</li>
+  <li><b>WiFi (UDP)</b> instead of Bluetooth LE: packets dropped with the Pico inside the racket handle or covered by
+  the player's hand; BLE fixed it (Section 2).</li>
   <li><b>Swing packets judged on their own</b> instead of the pose stream: too late and too coarse (Section 3.5).</li>
   <li><b>Linear return mappings</b> instead of the S-curve: more swings went wide (Section 3.6).</li>
   <li><b>Aligning on the strings</b> instead of the racket's head: ambiguous between the two faces (Section 3.4).</li>
