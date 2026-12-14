@@ -94,6 +94,14 @@ sub { line-height: 0; }
 .feature span:last-child { font-size: 13.5px; line-height: 1.4; color: var(--text-secondary); }
 @media (max-width: 640px) { .features { grid-template-columns: 1fr; } }
 
+/* equations (native MathML) */
+math { font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", "Times New Roman", math; font-size: 1.08em; }
+math[display="block"] { display: block math; margin: 16px 0 8px; padding: 18px 20px; overflow-x: auto;
+  background: var(--surface-1); border: 1px solid var(--grid); border-radius: 12px; font-size: 1.18em; }
+.eq-item { margin: 28px 0 0; }
+.report h4 { font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+.eq-item p { margin: 0; }
+
 /* figures and tables */
 figure { margin: 28px 0; }
 figure img { width: 100%; display: block; border-radius: 12px; border: 1px solid var(--grid); background: var(--surface-1); }
