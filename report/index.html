@@ -24,7 +24,7 @@
       <figcaption><a href="https://www.youtube.com/watch?v=g_I_Zp5VUK4">YouTube Link</a></figcaption>
     </figure>
     <div class="stats">
-  <div class="stat"><b>60 fps</b><span>console frame rate, both cores busy, 0 overruns</span></div>
+  <div class="stat"><b>60 fps</b><span>console frame rate, both cores busy</span></div>
   <div class="stat"><b>~101/s</b><span>packets per remote (100 poses + status), 0 dropped</span></div>
   <div class="stat"><b>3.7 cm</b><span>drawn racket to ball at contact (emulated mean; 5.2 cm max)</span></div>
   <div class="stat"><b>94%</b><span>returns landing in, human-like timing (emulated)</span></div>
@@ -492,10 +492,10 @@ what came from the course demos or our labs (see Appendix B).</p>
 
 <h3 id="speed-of-execution">Speed of execution</h3>
 <ul>
-  <li><b>Console:</b> 59–60 fps with both cores busy. Before the split screen, the slowest frame (game step and drawing)
-  was 7–9 ms against a 16.7 ms budget, with no overruns, in the logs while playing. Drawing two views costs 1.61× one on the laptop
-  (31.6 µs against 19.6 µs per frame, 20,000 frames of an automatic rally). <span class="todo" style="display:inline-block;margin:0">TODO: record
-  <code>frame max</code> and <code>overruns</code> from the console log with the split screen.</span></li>
+  <li><b>Console:</b> 59–60 fps with both cores busy. We measured the frame time with a single view: the slowest
+  frame (game step and drawing) was 7–9 ms against a 16.7 ms budget, with no overruns, in the logs while playing. We
+  did not measure it with the split screen, but the animations stay smooth, with no visible slowdowns from drawing the
+  second view.</li>
   <li><b>Link:</b> 100–103 packets per second per remote at a 7.5 ms connection interval, with no sequence gaps or
   dropped poses over a 20-minute session, RSSI −53 to −72 dBm across the room.</li>
   <li><b>Remote:</b> the IMU interrupt (I2C read, filter, swing detector) took up to 0.8–0.9 ms of each 1 ms period,
