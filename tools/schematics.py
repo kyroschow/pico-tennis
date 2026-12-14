@@ -8,8 +8,8 @@ Schematics of the hardware outside the Picos, for the report's appendix
 Drawn from the pin assignments in the firmware (remote/remote.c,
 remote/mpu6050.h, console/console.c, console/sound.c, console/VGA/). The
 remotes have no vibration motor (we bought the wrong part), so GP14's haptic
-output drives nothing and isn't drawn. The battery, which the firmware can't
-tell us about, is a generic symbol marked "confirm".
+output drives nothing and isn't drawn. Each remote runs from a 3.7 V
+single-cell LiPo into VSYS.
 Each Pico is a block showing only the pins used: GPIO name, physical pin in
 parentheses.
 """
@@ -109,11 +109,11 @@ class Sheet:
         self.wire((m - 6, y - 19), (m + 6, y - 19))
 
     def battery_v(self, x, y1, y2, cls="w"):
-        """Two-cell battery from y1 (+, top) to y2 (-, bottom)"""
+        """Single-cell battery from y1 (+, top) to y2 (-, bottom)"""
         m = (y1 + y2) / 2
-        plates = [(m - 12, 14, 1.6), (m - 6, 7, 3), (m + 3, 14, 1.6), (m + 9, 7, 3)]
-        self.wire((x, y1), (x, m - 12), cls=cls)
-        self.wire((x, m + 9), (x, y2), cls=cls)
+        plates = [(m - 4, 14, 1.6), (m + 3, 7, 3)]
+        self.wire((x, y1), (x, m - 4), cls=cls)
+        self.wire((x, m + 3), (x, y2), cls=cls)
         for yy, half, sw in plates:
             self.add(f'<path class="{cls}" style="stroke-width:{sw};stroke-dasharray:none" '
                      f'd="M{x - half},{yy} L{x + half},{yy}"/>')
@@ -173,18 +173,16 @@ def remote():
     s.wire((px, y_vsys), (bx, y_vsys))
     s.battery_v(bx, y_vsys, 190)
     s.gnd(bx, 190)
-    s.text(bx + 20, 152, "BT1 battery", "cf small")
-    s.text(bx + 20, 167, "(confirm type,", "cf small")
-    s.text(bx + 20, 182, "voltage, VSYS)", "cf small")
+    s.text(bx + 20, 152, "BT1 LiPo", "t1 small")
+    s.text(bx + 20, 167, "3.7 V, 1 cell", "t2 small")
     s.wire((px, y_gndl), (180, y_gndl))
     s.gnd(180, y_gndl)
 
-    s.text(16, 322, "Common ground. Not drawn: GP14 (haptic output in the firmware; no motor fitted), GP2 (IMU ISR "
-           "timing, scope),", "t2 small")
-    s.text(16, 338, "GP0/1 (UART debug), USB (programming).", "t2 small")
+    s.text(16, 322, "Common ground. Not drawn: GP2 (IMU ISR timing, scope), GP0/1 (UART debug), USB (programming).",
+           "t2 small")
     s.save("schematic_remote.svg", "Remote schematic: Pico W, MPU6050, serve button, battery",
            "Pico W GP8 and GP9 to MPU6050 SDA and SCL on I2C0; GP10 powers the MPU6050; GP15 to a pushbutton "
-           "to ground with the internal pull-up; battery to VSYS. The battery is marked confirm.")
+           "to ground with the internal pull-up; a 3.7 V single-cell LiPo to VSYS.")
 
 
 def console():

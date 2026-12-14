@@ -251,7 +251,7 @@ The console logs each disconnect with the Bluetooth reason:
 | `reason 0x08 (supervision timeout: lost the remote)` | Nothing heard from it for 1 s: out of range, a body in the way, or the remote reset or lost power |
 | `reason 0x13 (the remote hung up)` | The remote closed the link |
 | `reason 0x3e (never established)` | The connection failed to start; the console scans again |
-| `P1 status: up N ms, reset cause: power-on/brownout` right after reconnecting | The remote restarted; on battery, usually the supply dipping (haptic motor) |
+| `P1 status: up N ms, reset cause: power-on/brownout` right after reconnecting | The remote restarted; on battery, usually the LiPo's supply dipping |
 | `console core 0 held up N ms` | The console itself stalled |
 
 The remote's status (once a second) carries its reset cause, IMU state, IMU
