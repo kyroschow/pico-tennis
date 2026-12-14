@@ -19,10 +19,10 @@ Sessions: four Claude Code conversations, each resumed across days:
   - 2026-11-13 to 2026-12-05, in pico-tennis: diagnostics, the IMU
     dashboard, player movement, the move to a Pico 2 W console with VGA,
     the on-screen racket, removing the web game, Bluetooth LE.
-  - 2026-12-08 to 2026-12-10, in pico-tennis: swing timing, judging hits
-    from the racket stream, the laptop emulator, alignment, the first
-    report and slides.
-Prompt days: 2026-10-30, 2026-11-05, 2026-11-12, 2026-11-13, 2026-11-14, 2026-11-16, 2026-11-19, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-08, 2026-12-09, 2026-12-10.
+  - 2026-12-08 to 2026-12-09, in pico-tennis: swing timing, judging hits
+    from the racket stream, the laptop emulator, alignment, and starting
+    the report page.
+Prompt days: 2026-10-30, 2026-11-05, 2026-11-12, 2026-11-13, 2026-11-14, 2026-11-16, 2026-11-19, 2026-12-03, 2026-12-04, 2026-12-05, 2026-12-08, 2026-12-09.
 
 Times: from the timestamps in the session transcripts, converted to
 local time (America/New_York: EDT until 2026-11-01, EST after). Each
@@ -65,36 +65,38 @@ Commits: commits the assistant made during a prompt, matched by time.
 Every commit is under one account; those the assistant wrote carry a
 "Co-Authored-By: Claude" trailer.
 
-Scope: this log covers the four conversations above. It does not cover
-the session in which the final report was revised and these pull
-requests were opened (2026-12-12 to 2026-12-13), nor the 2026-10-31 to
-2026-11-01 commits on the final-tennis branch of Hunter-Adams-RP2040-
-Demos (995f3b4, dcbcf87, 6ce12cb, 971422b), which came from a session
-on another computer whose transcript we do not have. Earlier lab
+Scope: this log covers the four conversations above up to the end of
+2026-12-09, the last day of code changes before the presentation. Later
+prompts (report and slide writing from 2026-12-10 on, including the
+session that revised this report) are not included. Nor are the
+2026-10-31 to 2026-11-01 commits on the final-tennis branch of
+Hunter-Adams-RP2040-Demos (995f3b4, dcbcf87, 6ce12cb, 971422b), which
+came from a session on another computer whose transcript we do not
+have. Earlier lab
 sessions in the same repository (Labs 1-3) are logged with those labs.
 
 
 SUMMARY
 =======
-Total prompts                                     184
-Prompts that produced code edits                   52
-Prompts that produced documentation only           17
+Total prompts                                     157
+Prompts that produced code edits                   51
+Prompts that produced documentation only           11
 Prompts that were git operations                    8
 Prompts that built, flashed or ran programs        24
-Prompts that were questions or reviews only        65
-Prompts interrupted by the user                    18
+Prompts that were questions or reviews only        47
+Prompts interrupted by the user                    16
 Code edit operations suggested (applied)          164
 Code edit operations accepted                     164  (100%; none rejected)
 Code lines inserted (accepted)                  12256
 Code lines deleted (accepted)                     247
 Code lines modified (accepted)                    305
-Shell edits (not line-counted)                    351
+Shell edits (not line-counted)                    334
 Documentation edit operations                      41
-Commits made by the assistant                      17
-  git numstat of those commits       +31,191 / -7,724
-Words exchanged                               ~82,300
-  User prompts                                 ~3,420  (not counting pasted text)
-  Assistant replies                           ~78,800  (prose, not counting tool calls)
+Commits made by the assistant                      13
+  git numstat of those commits       +31,072 / -7,597
+Words exchanged                               ~71,500
+  User prompts                                 ~2,950  (not counting pasted text)
+  Assistant replies                           ~68,600  (prose, not counting tool calls)
 
 The edit-tool counts above are a lower bound on the code the assistant
 wrote: from 2026-12-03 on, most changes were made through shell
@@ -1929,283 +1931,3 @@ Result: wrote site/report/index.html (course sections, 7 figures, yellow
   Chrome, and noted the figure script in the README. Pushed report-and-
   slides and published site/ to a gh-pages branch, which enabled GitHub
   Pages.
-
---- 2026-12-10 ---
-
-[158]  2026-12-10 00:01
-Prompt: "what does f+16 on the screen mean"
-Edits suggested: 0   Accepted: 0
-Result: explained that f+16 on the HUD is the strings' face angle at the
-  hit (16° to the player's right), alongside turn rate, result and
-  timing, and that through the S-curve it gave only about +1.7° of
-  return.
-
-[159]  2026-12-10 00:52
-Prompt: "what odes the mahony filter do"
-Edits suggested: 0   Accepted: 0
-Result: explained that the Mahony filter in imu_filter.c integrates the
-  gyro at 1 kHz and corrects tilt toward the accelerometer's gravity
-  vector with KP = 1.0 and KI = 0.02, skipping the correction during
-  swings. It cannot correct heading, and was chosen over angle-based
-  filters and the MPU6050 DMP for cost, any-orientation support and 1
-  kHz/±16 g.
-
-[160]  2026-12-10 00:53
-Prompt: "is this related to the complenetary filter in lab 3?"
-Edits suggested: 0   Accepted: 0
-Result: confirmed the Mahony filter is a complementary filter like Lab
-  3's, extended to a 3D quaternion, with KP tuned to match Lab 3's 0.999
-  blend at 1 kHz. Tabulated the differences (full orientation, bias
-  learning, swing gating, heading) and noted the remote still uses Lab
-  3's low-pass only for the dashboard.
-
-[161]  2026-12-10 00:55
-Prompt: "explain how gravity is used as part of the complenetary filter?
-  does it fix the drift from the gyro?"
-Edits suggested: 0   Accepted: 0
-Result: walked through the gravity correction code in imu_filter.c
-  (predicted vs measured down, cross-product error, KP and KI feedback,
-  gating) and explained that it fixes tilt drift but not heading, which
-  is handled by the stillness bias measurement and the 5 s alignment.
-
-[162]  2026-12-10 00:57
-Prompt: "doesn't the mahony filter use the magnometer as well?"
-Edits suggested: 0   Accepted: 0
-Result: explained that the 9-axis Mahony variant uses a magnetometer to
-  correct heading, but this project uses the 6-axis version because the
-  MPU6050 has none. Listed hardware options and caveats (calibration,
-  indoor interference) and suggested it as future work for the report.
-
-[163]  2026-12-10 00:57
-Prompt: "how much does the gyro and acecl cotnribute to the rotation
-  output?"
-Edits suggested: 0   Accepted: 0
-Result: explained that the gyro supplies 99.9% per sample and the
-  accelerometer 0.1% of tilt error, with a 1 s crossover from KP = 1.0.
-  During swings it is 100% gyro, and heading is always 100% gyro. The KI
-  term learns bias with about a 50 s time constant.
-
-[164]  2026-12-10 01:21
-Prompt: "actually for the slides from slide 3 just talk about specific
-  features of interest, no need for why unless it is obvious, e.g.
-  sending packets and information included, rendering player, ball, and
-  court, making sure the ball looks visually correct, detecting swing
-  and determing power and direction using the s curve scaling,
-  calibrating the racket"
-Edits suggested: 0   Accepted: 0
-Shell edits: 1 (files changed by scripts or sed; not line-counted)
-Commit: c282ce8 "Slides: one per feature from slide 3 (packets,
-  rendering, ball visuals, swing detection, power and direction,
-  calibration)"
-Result: kept the user's own title-slide edit and rewrote the slides from
-  slide 3 as one feature per slide without the "why" (packets,
-  rendering, ball visuals, swing detection, power and direction,
-  calibration, emulator, results), giving 10 slides, then committed and
-  republished. Also explained how the console's DDS sound effects and
-  priorities work in sound.c.
-
-[165]  2026-12-10 01:29
-Prompt: "explain to me how each object is rendered: the court, the
-  player, the ball, the shadow, sprites? scaled?"
-Edits suggested: 0   Accepted: 0
-Result: explained that nothing is a sprite: the court, net, players (two
-  spheres), racket, ball (3.5× real size) and shadows are 3D shapes in
-  metres projected through a virtual camera, so perspective does the
-  scaling. Described the painter's-algorithm draw order and the double-
-  buffered 640×480 VGA output taking 7–9 ms per frame.
-
-[166]  2026-12-10 01:33
-Prompt: "how is the rotation of the racket rendered?"
-Edits suggested: 0   Accepted: 0
-Result: explained that each pose quaternion is chained with mount,
-  alignment yaw and player-facing rotations into a long-axis vector and
-  a string normal in racket_track.c. player_racket blends these with the
-  auto stroke and places the racket as a spoke from the body, and
-  draw_racket builds a 3D oval and handle that are projected, with an
-  edge-on check and a depth order check.
-
-[167]  2026-12-10 01:38
-Prompt: "for power and direction what happens if the S curve is more
-  dramatic?"
-Edits suggested: 0   Accepted: 0
-Result: explained that the S-curve only affects direction, not power,
-  and tabulated return angles for k = 1, 0.35, 0.15 and 0. A more
-  dramatic curve is more forgiving near straight but makes aiming harder
-  and would split the user's logged swings into nearly straight or fully
-  angled returns. Suggested raising the cap for sharper angles and
-  offered an emulator comparison.
-
-[168]  2026-12-10 01:45
-Prompt: "how is the contact determined and is the contact point the same
-  for every swing? then wouldn't the return angle also heavily dependent
-  on where the player automatically moves to?"
-Edits suggested: 0   Accepted: 0
-Result: explained that plan_contact in movement.c plans the contact
-  point once per incoming shot (on the rise at 0.8 m, or a volley) and
-  moves the player 1.2 m beside it. Confirmed the return angle is
-  measured from the ball's x position, so a wide contact makes rightward
-  angles go out, and suggested measuring angles from a fixed target
-  instead.
-
-[169]  2026-12-10 01:51
-Prompt: "so the return angle is already determined when the previous
-  shot happens? the user timing does not matter currently?"
-Edits suggested: 0   Accepted: 0
-Result: began answering that timing still matters but was cut off by the
-  user.
-
-[170]  2026-12-10 01:51
-Prompt: "[Request interrupted by user]"
-Edits suggested: 0   Accepted: 0
-Result: interrupted by the user.
-
-[171]  2026-12-10 01:51
-Prompt: "so the return angle is already determined when the previous
-  shot happens? the user timing does not matter currently?"
-Edits suggested: 0   Accepted: 0
-Result: explained that only the contact point is fixed by the opponent's
-  shot. Hit or miss, power and angle all come from the user's swing, and
-  timing drives the face angle at contact (about 40 ms early gives −6°,
-  40 ms late +4° on a forehand). The previous shot only shifts where
-  straight lands.
-
-[172]  2026-12-10 01:52
-Prompt: "so a miss calibrated/drifted controller will likely to hit a
-  ball at a bad angle even though it hits? becaues the rotation is
-  dependent on the gyro?"
-Edits suggested: 0   Accepted: 0
-Result: confirmed that heading drift or a missed alignment biases the
-  return direction but not hit detection or power, since those use turn
-  rate. Tabulated return angles for 10–75° heading errors under the
-  S-curve, linked it to the post-dropout ±80° faces in the log, and
-  proposed measuring the face relative to the swing direction so drift
-  cancels.
-
-[173]  2026-12-10 01:57
-Prompt: "update the graphs to include linear vs. S curve only no need
-  for 3 different types, I also made some changes to the slides push
-  those as well"
-Edits suggested: 0   Accepted: 0
-Shell edits: 3 (files changed by scripts or sed; not line-counted)
-Commit: 5da787a "Charts: linear vs S-curve only; slide edits"
-Result: reduced the report and slide charts in tools/site_figures.py to
-  linear vs S-curve, updated the report's mapping text and table to
-  match, widened the bar chart margin, and fixed a typo in the user's
-  slide edits. Committed as 5da787a and republished. Also explained the
-  MPU6050's ±2000 °/s per-axis gyro limit and that sampling faster would
-  not raise it.
-
-[174]  2026-12-10 02:01
-Prompt: "if the player swings really hard then would the remote drift
-  even with gravity helping to the complementary filter?"
-Edits suggested: 0   Accepted: 0
-Result: explained that a hard swing turns off the gravity correction, so
-  scale-factor error, cross-axis sensitivity and especially clipping
-  past ±2000 °/s can leave orientation error. Tilt recovers within about
-  a second afterwards but heading does not until re-alignment. Suggested
-  flagging clipped swings on the HUD, gyro scale calibration, or swing-
-  relative face measurement.
-
-[175]  2026-12-10 02:03
-Prompt: "explain how each swing contributes to the bias being more and
-  more"
-Edits suggested: 0   Accepted: 0
-Result: clarified that swings do not grow the bias but each leaves a
-  one-time heading error. Scale errors cancel on out-and-back swings,
-  clipping does not, random residue adds like a random walk, and same-
-  direction errors add linearly. Explained how to tell bias, clipping
-  and accumulated residue apart.
-
-[176]  2026-12-10 02:04
-Prompt: "dont talk about hte ebfore on calibgrating the racket just say
-  the system now"
-Edits suggested: 0   Accepted: 0
-Shell edits: 1 (files changed by scripts or sed; not line-counted)
-Commit: 4615184 "Slides: calibration shows only the current alignment"
-Result: replaced the calibration slide's before/after comparison with a
-  single diagram of the head pointed at the screen and the current
-  instructions. Committed as 4615184, pushed and republished; the
-  report's before/after diagram was left in place.
-
-[177]  2026-12-10 02:09
-Prompt: "where is the sound code? where did the osunds come from"
-Edits suggested: 0   Accepted: 0
-Result: pointed to firmware/console/sound.c, sound.h and the event
-  mapping in console.c, and explained that the sounds are synthesized,
-  not recordings. The DDS core comes from Lab 1, and the effect table
-  and playback logic were written by Claude Code with values tuned by
-  ear.
-
-[178]  2026-12-10 02:12
-Prompt: "how does the cheer work"
-Edits suggested: 0   Accepted: 0
-Result: explained that EV_CHEER fires once 400 ms into the post-point
-  pause and plays xorshift white noise with a 0.3 s attack, 1.8 s
-  length, about 60% volume and the highest priority. Suggested low-
-  passing the noise and adding volume flutter to sound more like a
-  crowd.
-
-[179]  2026-12-10 02:14
-Prompt: "is there a requireemnt for team name?"
-Edits suggested: 0   Accepted: 0
-Result: answered that the course pages read do not require a team name;
-  the only naming rule is the netID report folder. Noted that team
-  members and netIDs were still a TODO in the report.
-
-[180]  2026-12-10 02:19
-Prompt: "where does it say the appendix is required?"
-Edits suggested: 0   Accepted: 0
-Subagents: 1 (their edits are included above)
-Result: checked the Final Project page via a subagent and quoted where
-  it lists the required sections, including Appendix A permissions with
-  the 5-point penalty and the exact sentences, and the additional
-  appendices (code, schematics, task split, references). Noted the page
-  gives both 50% and 40% for the report weight.
-
-[181]  2026-12-10 02:41
-Prompt: "I have presentation with the group soon, help me make a 10
-  minute script among 3 ppl including some gameplay, you can leave
-  talking about the more complicated software features to me, talk about
-  the 3d printing, circuit, etc. in addition to just the code"
-Edits suggested: 0   Accepted: 0
-Shell edits: 2 (files changed by scripts or sed; not line-counted)
-Commit: 373c35f "Report: team names and netIDs, permissions, resolved
-  TODOs"
-Result: wrote a 10-minute, three-speaker presentation script as a
-  private artifact page with a timeline, live gameplay, hardware and
-  circuit segments for two speakers, and the software section for the
-  user, flagging gaps (3D printing, battery, parts) the team must fill
-  in. Also committed the user's report edits (names, netIDs,
-  permissions, removed TODOs) as 373c35f and republished.
-
-[182]  2026-12-10 02:53
-Prompt: "update the spekaer names: Kyros is Chi, Speaker 2 is Francesca,
-  Speaker 3 is patrick"
-Edits suggested: 0   Accepted: 0
-Shell edits: 1 (files changed by scripts or sed; not line-counted)
-Result: replaced the speaker placeholders in the script with Chi,
-  Francesca and Patrick, and reworded the demo narration to name Chi
-  instead of assuming pronouns.
-
-[183]  2026-12-10 02:54
-Prompt: "not going to read through the script, so add a few short bullet
-  points next to each section in the script and we'll talk based off
-  that"
-Edits suggested: 0   Accepted: 0
-Shell edits: 1 (files changed by scripts or sed; not line-counted)
-Result: added 2–8 short talking points at the top of each script section
-  and folded the full written lines under "Full lines", then republished
-  the artifact page.
-
-[184]  2026-12-10 15:03
-Prompt: "checkout a new branch and implement 2 perspectives side by side
-  such that p1 and p2 has a fair playing advantage visually"
-Edits suggested: 0   Accepted: 0
-Shell edits: 8 (files changed by scripts or sed; not line-counted)
-Result: created branch split-screen and changed render.c to draw two
-  views side by side, one camera per player with player 2's view rotated
-  180°, a higher broadcast-style camera, clipping at the divider and a
-  split HUD, behind a SPLIT_VIEW switch. Tests pass, firmware builds and
-  the emulator rally is unchanged; estimated 11–13 ms per frame,
-  untested on hardware. The commit and push was blocked by the auto-mode
-  classifier because the user had not asked for it.
