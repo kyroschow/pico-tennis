@@ -272,16 +272,13 @@ def fig_system():
     P += box(20, 40, 230, 96, "MPU6050", [f"accel ±{mpu['ACCEL_FS_G']:.0f} g, gyro ±{mpu['GYRO_FS_DPS']:.0f} °/s",
                                           "I2C 400 kHz, read at 1 kHz (ISR)"])
     P += box(20, 160, 230, 168, "Remote firmware", ["Mahony filter → orientation", "swing detector (|a| peak)",
-                                                     "serve button: press / 5 s hold", "haptic output (no motor)",
+                                                     "serve button: press / 5 s hold",
                                                      "BLE peripheral (GATT server)", "20-byte packets"])
     P.append(arrow(135, 136, 135, 158))
     P.append(txt(M, 170, "TX: notifications, 20 bytes each", "t1 small", "middle"))
     P.append(arrow(252, 180, C - 2, 180))
     P.append(txt(M, 198, f"pose every {pose_ms:.0f} ms · swing · button", "t2 small", "middle"))
     P.append(txt(M, 212, "align · status once a second", "t2 small", "middle"))
-    P.append(txt(M, 244, "RX: write without response", "t1 small", "middle"))
-    P.append(arrow(C - 2, 252, 252, 252))
-    P.append(txt(M, 270, "haptic buzz (sent; no motor fitted)", "t2 small", "middle"))
     P.append(txt(M, 312, "Bluetooth LE", "t2 small", "middle"))
     P.append(txt(M, 328, f"{interval:g} ms connection interval", "t2 small", "middle"))
     P.append(txt(C, 26, "CONSOLE (Pico 2 W, RP2350)", "t2 small"))
@@ -309,7 +306,6 @@ PKT_ROWS = [  # type, how often, per field (from tennis_net.h); None = unused, "
     ("STATUS (1)", "once a second", {"peak_dps": "ISR µs", "duration_ms": "reset cause", "pitch_cdeg": None,
                                       "roll_cdeg": None, "aim_dps": "WHO_AM_I", "peak_mg": "TX dropped"}),
     ("BUTTON (3), ALIGN (5)", "serve press / 5 s hold", {}),
-    ("HAPTIC (10)", "console → remote", {"seq": None, "remote_ms": None, "duration_ms": "buzz ms"}),
 ]
 HDR_LABEL = {"magic": "0x7E", "type": "type", "player": "player", "seq": "seq", "remote_ms": "remote_ms"}
 CTYPES = {"uint8_t": 1, "int8_t": 1, "uint16_t": 2, "int16_t": 2, "uint32_t": 4, "int32_t": 4}
@@ -372,9 +368,9 @@ def fig_ble_packet():
     P += box(w - 250, gy, 230, 74, "Console", ["Pico 2 W · GATT client", "central, connects to both"])
     mid = w / 2
     P.append(arrow(254, gy + 24, w - 254, gy + 24))
-    P.append(txt(mid, gy + 16, "TX 7e550001 · notify: every packet type but HAPTIC", "t1 small", "middle"))
+    P.append(txt(mid, gy + 16, "TX 7e550001 · notify: every packet type", "t1 small", "middle"))
     P.append(arrow(w - 254, gy + 54, 254, gy + 54))
-    P.append(txt(mid, gy + 70, "RX 7e550002 · write without response: HAPTIC", "t1 small", "middle"))
+    P.append(txt(mid, gy + 70, "RX 7e550002 · write without response (unused)", "t1 small", "middle"))
     P.append(txt(mid, gy + 40, f"connection event every {net['TENNIS_CONN_INTERVAL'] * 1.25:g} ms, "
                                f"supervision timeout {net['TENNIS_CONN_SUPERVISION'] * 10 / 1000:g} s",
                  "t2 small", "middle"))
