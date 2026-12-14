@@ -241,17 +241,18 @@ skips service discovery.</p>
 pointed at power-on and drifts slowly. Before playing, each player calibrates it by pointing the racket's head at the
 screen and holding the serve button for 5 seconds.</p>
 <ul>
-  <li><b>What it sets.</b> The remote sends an align packet, and the console rotates that racket's heading so the
-  direction from handle to head becomes "toward the net". Everything the game reads from the racket, the drawn racket
-  and the strings' face angle at a hit, is measured from it.</li>
-  <li><b>When it's accepted.</b> Only when the racket is still, its head is within 45° of level (the screen may be a
-  little above or below), and the IMU is reporting. Otherwise the console refuses and says why on the HUD (no pose,
-  moving, or not level). Either way the result stays on the HUD for 3 s.</li>
-  <li><b>Why the head.</b> The head and the handle can't be confused, so any starting error, up to 180°, is corrected.
-  The strings, which we tried first, look the same from both faces.</li>
-  <li><b>IMU recovery.</b> 2 s into the hold, while the racket is held still, the remote power-cycles the MPU6050
+  <li><b>The reference direction.</b> At the end of the hold the remote sends an align packet, and the console rotates
+  that racket's heading so the direction from handle to head becomes "toward the net". Everything the game reads from
+  the racket, the drawn racket and the strings' face angle at a hit, is measured from it.</li>
+  <li><b>Conditions.</b> The console accepts the alignment only if the racket is still, its head is within 45° of
+  level (the screen may be a little above or below), and the IMU is reporting. Otherwise it refuses and says why on
+  the HUD (no pose, moving, or not level). Either way the result stays on the HUD for 3 s.</li>
+  <li><b>Pointing with the head.</b> The head and the handle can't be confused, so any starting error, up to 180°,
+  is corrected. The strings, which we tried first, look the same from both faces.</li>
+  <li><b>IMU recovery.</b> Two seconds into the hold, while the racket is still, the remote power-cycles the MPU6050
   (it is powered from GP10), which recovers an IMU that has stopped answering.</li>
-  <li><b>When to repeat it.</b> Whenever the drawn racket's aim drifts from the real one.</li>
+  <li><b>Repeating it.</b> A player holds the button again whenever the drawn racket's aim drifts from the real
+  one.</li>
 </ul>
 
 <h3 id="swing">3.5 Swing detection and hit judging</h3>
@@ -457,11 +458,11 @@ what came from the course demos or our labs (see Appendix B).</p>
   <tr><td>Emulator (3.10)</td><td>All of it, and the figures in this report</td><td></td></tr>
 </table>
 <ul>
-  <li><b>How we worked:</b> for each change we decided what to do and the AI implemented it; we built it, ran it on
+  <li><b>Workflow:</b> for each change we decided what to do and the AI implemented it; we built it, ran it on
   the boards or in the emulator, and kept, changed or reverted it, as in Lab 2.</li>
-  <li><b>How we checked it:</b> laptop tests of the game, the filter and the tracking; the emulator; and play on the
+  <li><b>Checks:</b> laptop tests of the game, the filter and the tracking; the emulator; and play on the
   hardware, reading the console's logs (frame time, packets per second, drops, every judgment).</li>
-  <li><b>Where it went wrong:</b> it first set the IMU's mount axes from a misreading of our description (we corrected
+  <li><b>Mistakes:</b> it first set the IMU's mount axes from a misreading of our description (we corrected
   it with a drawing), and the heading leak and the strings-based alignment (Section 3.12) were its designs that
   failed in play.</li>
   <li><b>This report:</b> drafted with Claude Code from our repository, design notes, lab reports and the course's
