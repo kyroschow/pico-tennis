@@ -143,8 +143,7 @@ and schematics are in Appendix C.</p>
   ground on GP15 (internal pull-up). The MPU6050 is powered
   from GP10 rather than 3V3, so the firmware can power-cycle an IMU that stops answering. The Pico, the IMU breakout and the
   button are held on a 3D-printed racket handle with double-sided tape. Each remote runs from a 3.7 V single-cell
-  LiPo into VSYS. We planned a vibration motor for haptic feedback, but the part we bought
-  (Adafruit 1201, Digi-Key 1528-1177-ND) was the wrong component, so no motor is fitted (Section 3.9).</li>
+  LiPo into VSYS. We planned a vibration motor for haptic feedback but did not install it.</li>
   <li><b>Console</b>: a Pico 2 W driving a VGA connector through the course's resistor network (GP16 HSYNC, GP17
   VSYNC, GP18–21 green low, green high, blue, red) and an MCP4822 DAC on SPI0 (GP5 CS, GP6 SCK, GP7 SDI), channel B
   to a 3.5 mm jack and powered speakers.</li>
@@ -172,8 +171,8 @@ skips service discovery.</p>
 <ul>
   <li><b>One packet, 20 bytes.</b> BLE's default ATT MTU of 23 bytes leaves exactly 20 bytes of payload per
   notification, which is the size of our packet, so there is no MTU exchange. Types: a <b>pose</b> every 10 ms, a
-  <b>swing</b> at a swing's peak, a <b>button</b> press (serve) or 5 s hold (align), a <b>status</b> once a second
-  (uptime, reset cause, IMU state, ISR time, RSSI), and the console's <b>haptic</b> write (buzz length; no motor is fitted, see Section 3.9).</li>
+  <b>swing</b> at a swing's peak, a <b>button</b> press (serve) or 5 s hold (align), and a <b>status</b> once a second
+  (uptime, reset cause, IMU state, ISR time, RSSI).</li>
   <li><b>Connection parameters.</b> The console asks for a 7.5 ms interval (the BLE minimum), no peripheral latency
   and a 1 s supervision timeout, so a pose waits at most 7.5 ms and a remote that drops goes to the computer player
   within 1 s.</li>
@@ -192,8 +191,8 @@ skips service discovery.</p>
   <img src="img/ble_packet.svg" alt="The 20-byte packet, byte by byte: header, remote clock, quaternion in Q14, maximum turn rate, flags">
   <figcaption>Figure 4. The one 20-byte packet carries every message: an 8-byte header (magic, type, player, sequence
   number, the remote's clock at the event), then 12 bytes whose meaning depends on the type. A pose packs the
-  orientation quaternion in Q14, the largest |gyro| since the last pose, and flags. Remotes notify on TX; the console
-  writes haptic buzzes to RX (unused, since no motor is fitted).</figcaption>
+  orientation quaternion in Q14, the largest |gyro| since the last pose, and flags. Remotes notify on TX; RX, console to
+  remote, is unused.</figcaption>
 </figure>
 
 <h3 id="orientation">3.3 Orientation on the remote</h3>
@@ -359,7 +358,7 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
   screen. The racket meets the ball, which leaves at −17.6° along the strings.</figcaption>
 </figure>
 
-<h3 id="sound">3.9 Sound and haptics</h3>
+<h3 id="sound">3.9 Sound</h3>
 <ul>
   <li><b>Sound.</b> Lab 1's DDS: a 50 kHz timer interrupt on core 0 steps a 32-bit phase accumulator through a
   256-entry sine table and writes the MCP4822 over SPI at 20 MHz. Each effect is a linear frequency sweep (or white
@@ -367,10 +366,6 @@ buffers stay at 4 bits per pixel, which the RP2350's 520 KB fits.</p>
   350 → 200 Hz over 50 ms, the net a 160 → 90 Hz "boing" over 0.5 s, and the crowd's cheer 1.8 s of noise, 400 ms
   after a point. An effect of lower priority than the one playing is ignored, so a bounce doesn't cut off a cheer.
   <code>sound_play()</code> is safe from either core.</li>
-  <li><b>Haptics (not fitted).</b> The protocol and firmware support a buzz: the console writes a buzz length to
-  the remote's RX characteristic (60 ms on a hit, 400 ms when an alignment succeeds), and the remote drives GP14 high
-  for that long. We never installed the motor: the part we bought (Adafruit 1201, Digi-Key 1528-1177-ND) was the
-  wrong component, so GP14 drives nothing.</li>
 </ul>
 
 <h3 id="emulator">3.10 Testing without the boards: a laptop emulator</h3>
@@ -500,7 +495,6 @@ what came from the course demos or our labs (see Appendix B).</p>
   <tr><td>Ball shrinks with distance; shadow shows height</td><td>Done</td></tr>
   <tr><td>Tennis scoring</td><td>Partly: points and alternating serve, no games or sets</td></tr>
   <tr><td>Sounds: hit, bounce, crowd; net "boing"</td><td>Done</td></tr>
-  <tr><td>Haptic feedback (reach goal)</td><td>Not fitted: we bought the wrong motor; the firmware sends the buzz</td></tr>
   <tr><td>3D-printed handle</td><td>Done: the board, IMU and button are held on it with
     double-sided tape</td></tr>
   <tr><td>About $30 of hardware</td><td>See the parts list (Appendix C)</td></tr>
@@ -531,15 +525,12 @@ what came from the course demos or our labs (see Appendix B).</p>
 <h2 id="conclusions">5. Conclusions</h2>
 <p>The game meets the proposal's core goals: swings of the racket handle return the ball with power and direction from
 the swing itself, the on-screen racket meets the ball, both players see the court from their own end, and the system
-runs at 60 fps over a reliable Bluetooth link with sound effects. Haptic feedback, our reach goal, is in the
-firmware but not on the remotes: we bought the wrong motor. Two things went differently from the
+runs at 60 fps over a reliable Bluetooth link with sound effects. Two things went differently from the
 plan, both for the better: Bluetooth LE replaced WiFi, and judging moved from the remote to the console.</p>
 <p>What we would do next:</p>
 <ul>
   <li>Correct the gyro bias while the racket is held, not only when it rests, so heading drifts less in long rallies.</li>
   <li>Detect a stuck IMU on the remote and stop its poses before they read as swings.</li>
-  <li>Fit the right vibration motor (with a transistor driver on GP14), so the haptic buzz the firmware already
-  sends is felt.</li>
   <li>A printed enclosure or clips on the handle in place of double-sided tape, so the board can't shift or come
   loose.</li>
   <li>Full tennis scoring (games and sets).</li>
@@ -586,7 +577,6 @@ project is at <a href="https://github.com/kyroschow/pico-tennis">github.com/kyro
   <tr><th>Remote (Pico W)</th><th>GPIO</th></tr>
   <tr><td>MPU6050 SDA / SCL (I2C0, 400 kHz)</td><td>8 / 9</td></tr>
   <tr><td>MPU6050 supply (so it can be power-cycled)</td><td>10</td></tr>
-  <tr><td>Haptic output (in the firmware; no motor fitted)</td><td>14</td></tr>
   <tr><td>Serve button to ground (internal pull-up)</td><td>15</td></tr>
 </table>
 <h3>Parts</h3>
@@ -598,7 +588,6 @@ proposal's estimates.</div>
   <tr><td>Raspberry Pi Pico W (remotes)</td><td>2</td><td>$5</td><td></td></tr>
   <tr><td>MPU6050 IMU breakout</td><td>2</td><td>$12.95</td><td>lab</td></tr>
   <tr><td>Tactile pushbutton, 12 mm (serve)</td><td>2</td><td>$0.89</td><td></td></tr>
-  <tr><td>Vibration motor (Adafruit 1201, Digi-Key 1528-1177-ND)</td><td>2</td><td>$1.95</td><td>bought, not fitted: wrong part</td></tr>
   <tr><td>LiPo battery, 3.7 V single cell</td><td>2</td><td>TODO</td><td>one per remote, into VSYS</td></tr>
   <tr><td>MCP4822 DAC</td><td>1</td><td>$4.50</td><td>lab</td></tr>
   <tr><td>3.5 mm audio jack</td><td>1</td><td>$1.07</td><td>lab</td></tr>
