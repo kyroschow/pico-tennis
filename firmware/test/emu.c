@@ -45,13 +45,15 @@
  *   stream=1           0: the remote never measures its gyro bias (as P1 with its
  *                      uncalibrated accelerometer), so the console ignores its poses
  *                      and swing packets judge every shot
+ *   both_auto=0        1: no remote; the computer plays both sides, as the console
+ *                      does with no remotes connected (the report's intro loop)
  */
 
 /*
 AI-GENERATED CODE LABELLING
 
 This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
-2026-12-09.
+2026-12-09; the both_auto option was added on 2026-12-14.
 */
 
 // ################## BEGIN AI-GENERATED CODE ##################
@@ -89,6 +91,8 @@ static struct {
     { -60, 0, 40, 90, -20 }, { 1100 }, { 0 }, { 0.2, -2, 0.5 }, { 0, 0, 0 }, { 0 }, { 0 },
     5, 1, 1, 0, 0,
 };
+
+static int both_auto;   // both_auto=1: no remote, both players auto
 
 static int parse_list(const char *v, double *out, int max)
 {
@@ -133,6 +137,7 @@ static void parse_args(int argc, char **argv)
         else if (!strcmp(k, "timing_b")) P.n_timing_b = parse_list(v, P.timing_b, MAXL);
         else if (!strcmp(k, "face_b")) P.n_face_b = parse_list(v, P.face_b, MAXL);
         else if (!strcmp(k, "frames")) P.frames = atoi(v);
+        else if (!strcmp(k, "both_auto")) both_auto = atoi(v);
         else if (!strcmp(k, "frame_every")) P.frame_every = atoi(v) > 0 ? atoi(v) : 1;
         else { fprintf(stderr, "unknown parameter %s\n", k); exit(2); }
     }
@@ -480,7 +485,7 @@ static void remote_button(uint8_t type, double t)
 static sim_t sim;
 static racket_track_t trk[2];
 static racket_clock_t clk[2];
-static bool is_controlled(int p) { return p == 0; }
+static bool is_controlled(int p) { return p == 0 && !both_auto; }
 // The game's random numbers, which only the auto-player (P2) uses: two for
 // each return, its pace then its aim. With aim_alt, a medium pace, and the
 // aim alternately at P1's forehand (+x, their right) and backhand.
@@ -580,11 +585,11 @@ int main(int argc, char **argv)
         uint64_t start = (uint64_t)llround(fs * 1000);
 
         // The remote, and the link, up to this frame
-        for (; t_remote <= fs; t_remote += 1) {
+        for (; !both_auto && t_remote <= fs; t_remote += 1) {
             remote_tick(t_remote);
             link_run(t_remote);
         }
-        if (!aligned_sent && fs >= 2000) { remote_button(PKT_ALIGN, fs); aligned_sent = true; }
+        if (!both_auto && !aligned_sent && fs >= 2000) { remote_button(PKT_ALIGN, fs); aligned_sent = true; }
 
         // What's arrived: inputs first, then poses (console.c's order)
         float frame_gyro[2] = { 0, 0 };
@@ -655,11 +660,11 @@ int main(int argc, char **argv)
 
         // P1: a swing for each ball coming to them; serve when it's theirs
         bool in_swing = sw.on && fabs(fs - sw.tp) <= swing_half(&sw);
-        if (sim.state == GS_RALLY && sim.has_plan[0] && sim.contact_at_ms[0] != last_contact && !in_swing) {
+        if (!both_auto && sim.state == GS_RALLY && sim.has_plan[0] && sim.contact_at_ms[0] != last_contact && !in_swing) {
             last_contact = sim.contact_at_ms[0];
             schedule_swing(fs);
         }
-        if (sim.state == GS_SERVE_WAIT && sim.server == 0) {
+        if (!both_auto && sim.state == GS_SERVE_WAIT && sim.server == 0) {
             if (serve_at < 0) serve_at = fs + (fs < 4500 ? 4500 - fs : 1000);
             if (fs >= serve_at) { remote_button(PKT_BUTTON, fs); serve_at = 1e18; }
         } else {
@@ -677,8 +682,8 @@ int main(int argc, char **argv)
         }
         hud_status_t hud;
         memset(&hud, 0, sizeof(hud));
-        hud.connected[0] = true;
-        hud.link[0] = "emulated";
+        hud.connected[0] = !both_auto;
+        hud.link[0] = both_auto ? "auto" : "emulated";
         hud.link[1] = "auto";
         for (int p = 0; p < 2; p++) {
             hud.last_swing_dps[p] = last_racket_dps[p];

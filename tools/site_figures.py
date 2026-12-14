@@ -18,6 +18,10 @@ frames.z. Make the runs first (from the repository root; a few minutes):
     EMU_CFLAGS="$LIN" firmware/test/run.sh emu build/emu/play_linear duration=120 aim_alt=1 per_side=1 timing=$H
     firmware/test/run.sh emu build/emu/sweep_timing duration=100 aim_alt=1 per_side=1 timing=-140,-100,-70,-40,-20,0,20,40,70,100 face=0
     firmware/test/run.sh emu build/emu/power duration=40 peak=550,800,1100,1500 timing=0 frames=0
+    firmware/test/run.sh emu build/emu/intro_loop duration=40 both_auto=1 seed=3
+
+intro_loop is the computer playing both sides; intro_loop.mp4 (needs ffmpeg) is
+its first rally, from the serve.
 
 angle_map_* and play_linear aren't drawn; they back the linear vs S-curve numbers
 in the report's Section 3.6 (tools/emu_compare.py prints them).
@@ -30,12 +34,13 @@ made at the same time their own TMPDIR.
 # AI-GENERATED CODE LABELLING: this whole file was written by Claude Code
 # (Anthropic, Claude Opus 5.5) on 2026-12-09; on 2026-12-12 Claude Code added the
 # system, packet, swing detection, trajectory and camera figures,
-# and the split-screen frames.
+# and the split-screen frames; on 2026-12-14 the intro loop video.
 # ################## BEGIN AI-GENERATED CODE ##################
 import math
 import re
 import os
 import struct
+import subprocess
 import sys
 import zlib
 
@@ -657,7 +662,6 @@ def fig_frames():
     def at(ms):
         return min(range(len(fr)), key=lambda i: abs(fr[i].sim_t - ms))
     i0 = at(j.shot_t)
-    png("screen.png", 640, 480, get(max(0, i0 - 3)))
     # The strip: P1 around the hit, frames every ~17 ms, from P1's view (split screen: the left half)
     idx = [i0 - 2, i0 - 1, i0, i0 + 1, i0 + 2, i0 + 4]
     f0 = get(i0)
@@ -678,15 +682,45 @@ def fig_frames():
         for y in range(H):
             strip[(y * W + k * cw * sc) * 3:(y * W + (k + 1) * cw * sc) * 3] = px[y * cw * sc * 3:(y + 1) * cw * sc * 3]
     png("contact_strip.png", W, H, strip)
-    print(f"  screen: frame at {fr[max(0, i0 - 3)].sim_t:.0f} ms; strip: hit at {j.shot_t:.0f} ms, launch "
+    print(f"  strip: hit at {j.shot_t:.0f} ms, launch "
           f"{j.launch:+.1f} deg, frames {[round(fr[i].sim_t) for i in idx]}, crop x {x0} y {y0}")
+
+
+def fig_intro_loop(start_ms=0, end_ms=10800):
+    """The computer playing both sides, from the serve: an H.264 loop of the frames as drawn"""
+    t = load(os.path.join(EMU, "intro_loop"))
+    fr = rows(t, "frame")
+    raw = open(os.path.join(EMU, "intro_loop", "frames.z"), "rb").read()
+    offs = [0]
+    for n in t["frame_sizes"]["v"]:
+        offs.append(offs[-1] + n)
+    lut = [bytes(PAL[v >> 4]) + bytes(PAL[v & 15]) for v in range(256)]
+    idx = [i for i, f in enumerate(fr) if start_ms <= f.sim_t < end_ms]
+    fps = 1000 / t["frame_ms"]
+    out = os.path.join(OUT, "intro_loop.mp4")
+    ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                           "-s", "640x480", "-r", f"{fps:.4f}", "-i", "-", "-an", "-c:v", "libx264",
+                           "-preset", "slow", "-tune", "animation", "-crf", "20", "-pix_fmt", "yuv420p",
+                           "-movflags", "+faststart", out], stdin=subprocess.PIPE)
+    first = None
+    for i in idx:
+        px = b"".join(lut[v] for v in zlib.decompress(raw[offs[i]:offs[i + 1]]))
+        first = first or px
+        ff.stdin.write(px)
+    ff.stdin.close()
+    if ff.wait():
+        sys.exit("site_figures: ffmpeg failed")
+    png("intro_loop.png", 640, 480, first)   # the poster, shown until the video loads
+    print(f"site_figures: intro_loop.mp4 ({len(idx)} frames, {fr[idx[0]].sim_t / 1000:.1f}-"
+          f"{fr[idx[-1]].sim_t / 1000:.1f} s, {os.path.getsize(out) / 1e6:.1f} MB)")
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
     only = set(sys.argv[1:])
     for f in (fig_system, fig_ble_packet, fig_face_mapping, fig_judge_timeline,
-              fig_turnaround, fig_swing_detect, fig_trajectory, fig_camera, fig_frames):
+              fig_turnaround, fig_swing_detect, fig_trajectory, fig_camera, fig_frames,
+              fig_intro_loop):
         if not only or f.__name__[4:] in only:
             f()
 
