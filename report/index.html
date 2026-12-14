@@ -260,19 +260,20 @@ screen and holding the serve button for 5 seconds.</p>
 The poses, already sent for drawing the racket, carry the turn rate and orientation every 10 ms, and the console
 keeps each remote's last 80 samples on the game's clock.</p>
 <ul>
-  <li><b>The hit.</b> The hit is the sample nearest the planned contact, within ±150 ms (±200 ms for a volley), at
-  which the racket turns at least 400 °/s. Its turn rate gives the power, and the strings' face angle at that moment
-  gives the direction (Section 3.6).</li>
-  <li><b>Decided at the contact.</b> When the ball reaches the contact and the newest sample is at most 50 ms old, the
-  game decides on what it has, extrapolating the turn rate and face to the contact if the racket is still
-  accelerating.</li>
-  <li><b>The ball waits for the racket.</b> A hit decided before the ball reaches the contact is held until it does;
-  one decided when the ball is more than 0.4 m past it is late. The return always leaves from where the racket meets
-  the ball.</li>
-  <li><b>Feedback.</b> A fast swing just outside the window is reported on the HUD as early or late.</li>
-  <li><b>Backup detector.</b> The remote also runs our teammate's swing detector on |a| (a swing starts above 2.0 g and
-  is sent once |a| falls below 75% of its peak; the peak maps onto 300–1500 °/s). The console uses these swing
-  packets only when no pose has arrived for 250 ms.</li>
+  <li><b>Choosing the hit sample.</b> The console looks for the sample nearest the planned contact, within ±150 ms
+  (±200 ms for a volley), where the racket turns at least 400 °/s. That sample's turn rate sets the power, and the
+  strings' face angle at that moment sets the direction (Section 3.6).</li>
+  <li><b>Deciding at the contact.</b> The console makes the call when the ball reaches the contact point, as long as
+  the newest sample is at most 50 ms old. If the racket is still speeding up, it extrapolates the turn rate and face
+  angle forward to the contact.</li>
+  <li><b>Keeping ball and racket in step.</b> The console holds an early decision until the ball reaches the contact
+  point, and counts a swing as late once the ball is more than 0.4 m past it. The return always leaves from where the
+  racket meets the ball.</li>
+  <li><b>Early and late feedback.</b> The HUD reports a fast swing that falls just outside the window as early or
+  late.</li>
+  <li><b>Backup swing detector.</b> The remote also runs our teammate's swing detector on |a|: a swing starts above
+  2.0 g and is sent once |a| falls below 75% of its peak, with the peak mapped onto 300–1500 °/s. The console falls
+  back on these swing packets only when no pose has arrived for 250 ms.</li>
 </ul>
 <figure>
   <img src="img/swing_detect.svg" alt="Chart of one emulated swing with the detector thresholds">
