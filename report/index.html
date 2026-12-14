@@ -60,10 +60,11 @@ VGA driver, double buffering and two-core split run the display. Lab 3's MPU6050
 fusion grew into the remote's 3D orientation filter.</p>
 <figure>
   <video class="pixel" src="img/intro_loop.mp4" poster="img/intro_loop.png" autoplay muted loop playsinline
-         aria-label="The console's split-screen VGA output: the computer serves and rallies against itself, each half of the screen following one player from behind"></video>
+         aria-label="The console's split-screen VGA output: the computer rallies against itself without end, each half of the screen following one player from behind"></video>
   <figcaption>Figure 1. The console's VGA output (640×480, 16 colours) with no remotes connected, so the computer
-  plays both sides: the serve and about ten seconds of the rally, drawn frame by frame by the console's own
-  <code>render.c</code> in our laptop emulator. Player 1's view is on the left, player 2's on the right. The score
+  plays both sides, drawn frame by frame by the console's own <code>render.c</code> in our laptop emulator. For the
+  loop, the computer's returns follow a fixed cycle of 16 paces and aims instead of random ones, so the rally repeats
+  exactly every 20.6 s and plays on without a cut. Player 1's view is on the left, player 2's on the right. The score
   sits across the divider; each half shows its player's last hit and link state at the bottom.</figcaption>
 </figure>
 </section>
