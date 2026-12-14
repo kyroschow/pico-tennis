@@ -64,10 +64,13 @@ fusion grew into the remote's 3D orientation filter.</p>
 <p class="lede">Two remotes stream the racket’s orientation over Bluetooth LE. The console decides every hit, runs the physics and draws a split screen. Below: why we built it this way, the maths behind it, and the trade-offs we made.</p>
 
 <h3 id="rationale-and-sources-of-the-idea">Rationale and sources of the idea</h3>
-<p>We wanted a game where the physical motion matters, not a button press. Tennis suits an IMU: a swing is a fast
-rotation that a gyroscope measures directly, and the racket's face angle at contact is what sends a real ball left or
-right. Our proposal set out to recreate the core of a living-room motion tennis game (player movement, racket swings,
-a perspective court) on the Pico, for about $30 of parts. The course's demos and our own labs gave us the starting
+<p>We wanted a game that plays somewhat like real tennis but is, above all, fun to pick up with a group of friends:
+you swing a racket instead of pressing a button, the animation stays smooth, and the game answers every swing right
+away. Tennis suits an IMU, since a swing is a fast rotation that a gyroscope measures directly, and the racket's face
+at contact decides where the ball goes. Those goals drove the main choices: a steady 60 fps split screen so each
+player sees the court from their own end, a fast wireless link, and immediate feedback on every hit from the sound,
+the on-screen racket and the HUD.</p>
+<p>The course's demos and our own labs gave us the starting
 points: the MPU6050 IMU demo (sampling in a PWM-wrap interrupt) and our Lab 3 filter, the VGA driver and our Lab 2
 optimizations, the DDS sound code from Lab 1, and the Bluetooth LE GATT server and client demos.</p>
 
@@ -89,27 +92,45 @@ optimizations, the DDS sound code from Lab 1, and the Bluetooth LE GATT server a
 </ul>
 
 <h3 id="background-math">Background math</h3>
-<ul>
-  <li><b>Orientation.</b> The Mahony filter integrates the gyro as a quaternion, <code>q += ½ q ⊗ (0, ω) Δt</code>,
-  and pulls the tilt toward gravity with a proportional-integral term on the cross product of the measured and
-  predicted gravity directions. It is the 3D form of Lab 3's complementary filter, which blended a gyro angle with an
-  accelerometer angle about one hinge axis.</li>
-  <li><b>Ball flight.</b> Semi-implicit Euler at 1/60 s with gravity, a bounce coefficient of 0.75 (vertical) and 0.9
-  (horizontal friction). The receiver's contact point is planned by running the same integrator ahead, so the
-  prediction matches the real path exactly.</li>
-  <li><b>Clearing the net.</b> For a shot from height z<sub>0</sub> crossing the net at fraction f of its flight,
-  the shortest flight time that clears it by a margin is
-  <code>T<sub>min</sub> = √(2 (h<sub>net</sub> + margin − z<sub>0</sub> − (r − z<sub>0</sub>) f) / (g (f − f²)))</code>,
-  with a 0.3 m margin over the 0.914 m net.</li>
-  <li><b>Return direction.</b> With the strings' face angle φ at the hit (degrees right of the net) and
-  u = clamp(φ/75°, −1, 1), the face term is <code>0.24 · 75° · (0.35 u + 0.65 u³)</code>, plus up to ±5° for
-  timing (Section 3.6).</li>
-  <li><b>Projection.</b> A pinhole camera tilted down by θ: for a point at (x, y, z), depth
-  <code>d = (y − y<sub>c</sub>) cos θ − (z − z<sub>c</sub>) sin θ</code>, height
-  <code>up = (y − y<sub>c</sub>) sin θ + (z − z<sub>c</sub>) cos θ</code>, and screen
-  <code>x<sub>s</sub> = x<sub>0</sub> + w/2 + f x / d</code>, <code>y<sub>s</sub> = 240 − f · up / d</code>
-  (Section 3.8).</li>
-</ul>
+<div class="eq-item">
+<h4>Orientation</h4>
+<p>The Mahony filter integrates the gyro as a quaternion and pulls the tilt toward gravity with a
+proportional-integral term on the cross product of the measured gravity direction <math><mover accent="true"><mi>a</mi><mo>^</mo></mover></math> and the one
+predicted from the orientation <math><mover accent="true"><mi>v</mi><mo>^</mo></mover></math>. It is the 3D form of Lab 3's complementary filter, which blended a gyro
+angle with an accelerometer angle about one hinge axis. Here <math><mi>𝒃</mi></math> is the gyro bias measured at rest,
+<math><msub><mi>𝝎</mi><mi mathvariant="normal">c</mi></msub></math> the corrected turn rate,
+<math><mrow><msub><mi>K</mi><mi>p</mi></msub><mo>=</mo><mn>1</mn></mrow></math> and <math><mrow><msub><mi>K</mi><mi>i</mi></msub><mo>=</mo><mn>0.02</mn></mrow></math>.</p>
+<math display="block"><mtable columnalign="left" rowspacing="0.6em"><mtr><mtd><mrow displaystyle="true"><mi>𝒆</mi><mo>=</mo><mover accent="true"><mi>a</mi><mo>^</mo></mover><mo>×</mo><mover accent="true"><mi>v</mi><mo>^</mo></mover><mo>,</mo><mspace width="1.2em"/><msub><mi>𝝎</mi><mi mathvariant="normal">c</mi></msub><mo>=</mo><mi>𝝎</mi><mo>−</mo><mi>𝒃</mi><mo>+</mo><msub><mi>K</mi><mi>p</mi></msub><mi>𝒆</mi><mo>+</mo><msub><mi>K</mi><mi>i</mi></msub><mo largeop="true">∫</mo><mi>𝒆</mi><mspace width="0.17em"/><mi mathvariant="normal">d</mi><mi>t</mi></mrow></mtd></mtr><mtr><mtd><mrow displaystyle="true"><mi>q</mi><mo>←</mo><mi>normalize</mi><mspace width="0.1em"/><mo>(</mo><mi>q</mi><mo>+</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mi>q</mi><mo>⊗</mo><mo>(</mo><mn>0</mn><mo>,</mo><msub><mi>𝝎</mi><mi mathvariant="normal">c</mi></msub><mo>)</mo><mi mathvariant="normal">Δ</mi><mi>t</mi><mo>)</mo></mrow></mtd></mtr></mtable></math>
+</div>
+<div class="eq-item">
+<h4>Ball flight</h4>
+<p>Semi-implicit Euler with gravity: velocity first, then position. A bounce keeps 75% of the vertical speed and 90%
+of the horizontal. The receiver's contact point is planned by running the same integrator ahead, so the prediction
+matches the real path exactly.</p>
+<math display="block"><mtable columnalign="left" rowspacing="0.6em"><mtr><mtd><mrow displaystyle="true"><msub><mi>v</mi><mi>z</mi></msub><mo>←</mo><msub><mi>v</mi><mi>z</mi></msub><mo>−</mo><mi>g</mi><mi mathvariant="normal">Δ</mi><mi>t</mi><mo>,</mo><mspace width="1.2em"/><mi>𝒑</mi><mo>←</mo><mi>𝒑</mi><mo>+</mo><mi>𝒗</mi><mi mathvariant="normal">Δ</mi><mi>t</mi><mo>,</mo><mspace width="1.2em"/><mi mathvariant="normal">Δ</mi><mi>t</mi><mo>=</mo><mfrac><mn>1</mn><mn>60</mn></mfrac><mtext>&#8202;s</mtext></mrow></mtd></mtr><mtr><mtd><mrow displaystyle="true"><mtext>bounce:&#8195;</mtext><msub><mi>v</mi><mi>z</mi></msub><mo>←</mo><mo>−</mo><mn>0.75</mn><msub><mi>v</mi><mi>z</mi></msub><mo>,</mo><mspace width="1.2em"/><msub><mi>v</mi><mrow><mi>x</mi><mo>,</mo><mi>y</mi></mrow></msub><mo>←</mo><mn>0.9</mn><msub><mi>v</mi><mrow><mi>x</mi><mo>,</mo><mi>y</mi></mrow></msub></mrow></mtd></mtr></mtable></math>
+</div>
+<div class="eq-item">
+<h4>Clearing the net</h4>
+<p>For a shot from height <math><msub><mi>z</mi><mn>0</mn></msub></math> that crosses the net at fraction <math><mi>f</mi></math> of its flight, the shortest flight
+time that clears the net (<math><mrow><msub><mi>h</mi><mi>net</mi></msub><mo>=</mo><mn>0.914</mn><mtext>&#8202;m</mtext></mrow></math>) by a
+margin <math><mrow><mi>m</mi><mo>=</mo><mn>0.3</mn><mtext>&#8202;m</mtext></mrow></math>, landing at ball height <math><mi>r</mi></math> (its
+radius), is:</p>
+<math display="block"><mrow><msub><mi>T</mi><mi>min</mi></msub><mo>=</mo><msqrt><mfrac><mrow><mn>2</mn><mo>(</mo><msub><mi>h</mi><mi>net</mi></msub><mo>+</mo><mi>m</mi><mo>−</mo><msub><mi>z</mi><mn>0</mn></msub><mo>−</mo><mo>(</mo><mi>r</mi><mo>−</mo><msub><mi>z</mi><mn>0</mn></msub><mo>)</mo><mi>f</mi><mo>)</mo></mrow><mrow><mi>g</mi><mo>(</mo><mi>f</mi><mo>−</mo><msup><mi>f</mi><mn>2</mn></msup><mo>)</mo></mrow></mfrac></msqrt></mrow></math>
+</div>
+<div class="eq-item">
+<h4>Return direction</h4>
+<p>With the strings' face angle <math><mi>φ</mi></math> at the hit, in degrees right of the net, the return angle is an S-curve
+of the face, plus up to ±5° for timing (Section 3.6):</p>
+<math display="block"><mrow><mi>u</mi><mo>=</mo><mi>clamp</mi><mo>(</mo><mfrac><mi>φ</mi><mrow><mn>75</mn><mo>°</mo></mrow></mfrac><mo>,</mo><mo>−</mo><mn>1</mn><mo>,</mo><mn>1</mn><mo>)</mo><mo>,</mo><mspace width="1.2em"/><msub><mi>α</mi><mtext>face</mtext></msub><mo>=</mo><mn>0.24</mn><mo>·</mo><mn>75</mn><mo>°</mo><mo>·</mo><mo>(</mo><mn>0.35</mn><mi>u</mi><mo>+</mo><mn>0.65</mn><msup><mi>u</mi><mn>3</mn></msup><mo>)</mo></mrow></math>
+</div>
+<div class="eq-item">
+<h4 id="math-projection">Projection</h4>
+<p>A pinhole camera at <math><mrow><mo>(</mo><mn>0</mn><mo>,</mo><msub><mi>y</mi><mi>c</mi></msub><mo>,</mo><msub><mi>z</mi><mi>c</mi></msub><mo>)</mo></mrow></math> tilted down by <math><mi>θ</mi></math>: for a point at
+<math><mrow><mo>(</mo><mi>x</mi><mo>,</mo><mi>y</mi><mo>,</mo><mi>z</mi><mo>)</mo></mrow></math>, its depth <math><mi>d</mi></math> and height
+<math><mi>up</mi></math> in the camera's frame give the screen position, with focal length <math><mi>f</mi></math> in pixels and
+<math><msub><mi>x</mi><mn>0</mn></msub></math>, <math><mi>w</mi></math> the left edge and width of the player's half (Section 3.8):</p>
+<math display="block"><mtable columnalign="left" rowspacing="0.6em"><mtr><mtd><mrow displaystyle="true"><mi>d</mi><mo>=</mo><mrow><mo>(</mo><mi>y</mi><mo>−</mo><msub><mi>y</mi><mi>c</mi></msub><mo>)</mo></mrow><mi>cos</mi><mspace width="0.17em"/><mi>θ</mi><mo>−</mo><mrow><mo>(</mo><mi>z</mi><mo>−</mo><msub><mi>z</mi><mi>c</mi></msub><mo>)</mo></mrow><mi>sin</mi><mspace width="0.17em"/><mi>θ</mi><mo>,</mo><mspace width="1.2em"/><mi>up</mi><mo>=</mo><mrow><mo>(</mo><mi>y</mi><mo>−</mo><msub><mi>y</mi><mi>c</mi></msub><mo>)</mo></mrow><mi>sin</mi><mspace width="0.17em"/><mi>θ</mi><mo>+</mo><mrow><mo>(</mo><mi>z</mi><mo>−</mo><msub><mi>z</mi><mi>c</mi></msub><mo>)</mo></mrow><mi>cos</mi><mspace width="0.17em"/><mi>θ</mi></mrow></mtd></mtr><mtr><mtd><mrow displaystyle="true"><msub><mi>x</mi><mi>s</mi></msub><mo>=</mo><msub><mi>x</mi><mn>0</mn></msub><mo>+</mo><mfrac><mi>w</mi><mn>2</mn></mfrac><mo>+</mo><mfrac><mrow><mi>f</mi><mi>x</mi></mrow><mi>d</mi></mfrac><mo>,</mo><mspace width="1.2em"/><msub><mi>y</mi><mi>s</mi></msub><mo>=</mo><mn>240</mn><mo>−</mo><mfrac><mrow><mi>f</mi><mo>·</mo><mi>up</mi></mrow><mi>d</mi></mfrac></mrow></mtd></mtr></mtable></math>
+</div>
 
 <h3 id="hardware-and-software-trade-offs">Hardware and software trade-offs</h3>
 <ul>
@@ -277,7 +298,9 @@ and judging on the console fixed both.</p>
   late timing.</li>
 </ul>
 <p>The strings turn with the swing, about 10° per 10 ms at 1000 °/s, so the face angle already includes the
-timing. The S-curve, <code>0.24 · 75° · (0.35 u + 0.65 u³)</code> with u = face/75°, is flat near a square face, so
+timing. The S-curve,</p>
+<math display="block"><mrow><mi>u</mi><mo>=</mo><mi>clamp</mi><mo>(</mo><mfrac><mi>φ</mi><mrow><mn>75</mn><mo>°</mo></mrow></mfrac><mo>,</mo><mo>−</mo><mn>1</mn><mo>,</mo><mn>1</mn><mo>)</mo><mo>,</mo><mspace width="1.2em"/><msub><mi>α</mi><mtext>face</mtext></msub><mo>=</mo><mn>0.24</mn><mo>·</mo><mn>75</mn><mo>°</mo><mo>·</mo><mo>(</mo><mn>0.35</mn><mi>u</mi><mo>+</mo><mn>0.65</mn><msup><mi>u</mi><mn>3</mn></msup><mo>)</mo></mrow></math>
+<p>with <math><mrow><mi>u</mi><mo>=</mo><mi>φ</mi><mo>/</mo><mn>75</mn><mo>°</mo></mrow></math>, is flat near a square face, so
 small timing errors still go in, and steeper toward the sides, reaching ±18° at a 75° face (about ±17.5° in emulated returns). The ball follows the real
 strings less closely as a result; players steer mostly by timing, as in real tennis.</p>
 <figure>
