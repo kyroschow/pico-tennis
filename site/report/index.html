@@ -274,9 +274,6 @@ keeps each remote's last 80 samples on the game's clock.</p>
   is sent once |a| falls below 75% of its peak; the peak maps onto 300–1500 °/s). The console uses these swing
   packets only when no pose has arrived for 250 ms.</li>
 </ul>
-<p><b>Tried first:</b> the remote decided each swing and sent one packet, judged against the hit window. It arrived
-50–250 ms after the peak, often after the window had closed, and one sample decided everything; streaming the racket
-and judging on the console fixed both.</p>
 <figure>
   <img src="img/swing_detect.svg" alt="Chart of one emulated swing with the detector thresholds">
   <figcaption>Figure 5. One emulated 1100 °/s swing, seen two ways. Top: the console judges the racket stream; the hit
