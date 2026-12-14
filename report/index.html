@@ -123,9 +123,6 @@ optimizations, the DDS sound code from Lab 1, and the Bluetooth LE GATT server a
   also runs the game's floating-point physics.</li>
   <li><b>Pico W remotes.</b> The proposal planned Pico 2 W boards everywhere. Only the console needs the RP2350's
   memory, so the remotes are Pico W (RP2040) boards.</li>
-  <li><b>Mahony filter in software, not the MPU6050's DMP.</b> The DMP would fix the sample rate at 200 Hz and the
-  accelerometer range at ±2 g, which the swing detector can't use (it needs 1 kHz and ±16 g). The filter fits in
-  software floating point on the RP2040, inside the 1 ms sample period.</li>
   <li><b>Judging on the console, from a stream.</b> Instead of the remote deciding "a swing happened", it streams the
   racket's state and the console decides, because only the console knows where the ball is (Section 3.5).</li>
   <li><b>Split screen.</b> Each player gets their own view from behind themselves, which is fair to both, at the
