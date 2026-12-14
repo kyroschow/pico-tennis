@@ -18,10 +18,13 @@ frames.z. Make the runs first (from the repository root; a few minutes):
     EMU_CFLAGS="$LIN" firmware/test/run.sh emu build/emu/play_linear duration=120 aim_alt=1 per_side=1 timing=$H
     firmware/test/run.sh emu build/emu/sweep_timing duration=100 aim_alt=1 per_side=1 timing=-140,-100,-70,-40,-20,0,20,40,70,100 face=0
     firmware/test/run.sh emu build/emu/power duration=40 peak=550,800,1100,1500 timing=0 frames=0
-    firmware/test/run.sh emu build/emu/intro_loop duration=40 both_auto=1 seed=3
+    firmware/test/run.sh emu build/emu/intro_loop duration=120 both_auto=1 paces=$PACES aims=$AIMS
+    with PACES=0.5,0.8,0.35,0.6,0.9,0.4,0.7,0.3,0.55,0.75,0.45,0.85,0.25,0.65,0.5,0.6
+         AIMS=0.8,0.25,0.55,0.9,0.15,0.65,0.35,0.7,0.2,0.85,0.45,0.1,0.75,0.3,0.6,0.4
 
-intro_loop is the computer playing both sides; intro_loop.mp4 (needs ffmpeg) is
-its first rally, from the serve.
+intro_loop is the computer playing both sides, its returns taking those 16 paces
+and aims in turn, so the rally settles into an exact repeat; intro_loop.mp4
+(needs ffmpeg) is one cycle of it, which loops without a seam.
 
 angle_map_* and play_linear aren't drawn; they back the linear vs S-curve numbers
 in the report's Section 3.6 (tools/emu_compare.py prints them).
@@ -686,33 +689,41 @@ def fig_frames():
           f"{j.launch:+.1f} deg, frames {[round(fr[i].sim_t) for i in idx]}, crop x {x0} y {y0}")
 
 
-def fig_intro_loop(start_ms=0, end_ms=10800):
-    """The computer playing both sides, from the serve: an H.264 loop of the frames as drawn"""
+def fig_intro_loop(min_lag=600, win=8):
+    """The computer playing both sides: one exact cycle of the repeating rally, as an H.264 loop"""
+    import hashlib
     t = load(os.path.join(EMU, "intro_loop"))
-    fr = rows(t, "frame")
     raw = open(os.path.join(EMU, "intro_loop", "frames.z"), "rb").read()
     offs = [0]
     for n in t["frame_sizes"]["v"]:
         offs.append(offs[-1] + n)
+    frame = [zlib.decompress(raw[offs[i]:offs[i + 1]]) for i in range(len(offs) - 1)]
+    h = [hashlib.md5(f).digest() for f in frame]
+    # The first frame whose next `win` frames recur exactly later (at least min_lag on):
+    # frames [i, j) then loop seamlessly, the frame after the last being the first
+    first_at = {}
+    for j in range(len(h) - win):
+        key = b"".join(h[j:j + win])
+        i = first_at.setdefault(key, j)
+        if j - i >= min_lag and h[i - 1] == h[j - 1]:
+            break
+    else:
+        sys.exit("site_figures: intro_loop never repeats; run it for longer")
     lut = [bytes(PAL[v >> 4]) + bytes(PAL[v & 15]) for v in range(256)]
-    idx = [i for i, f in enumerate(fr) if start_ms <= f.sim_t < end_ms]
     fps = 1000 / t["frame_ms"]
     out = os.path.join(OUT, "intro_loop.mp4")
     ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                            "-s", "640x480", "-r", f"{fps:.4f}", "-i", "-", "-an", "-c:v", "libx264",
                            "-preset", "slow", "-tune", "animation", "-crf", "20", "-pix_fmt", "yuv420p",
                            "-movflags", "+faststart", out], stdin=subprocess.PIPE)
-    first = None
-    for i in idx:
-        px = b"".join(lut[v] for v in zlib.decompress(raw[offs[i]:offs[i + 1]]))
-        first = first or px
-        ff.stdin.write(px)
+    for k in range(i, j):
+        ff.stdin.write(b"".join(lut[v] for v in frame[k]))
     ff.stdin.close()
     if ff.wait():
         sys.exit("site_figures: ffmpeg failed")
-    png("intro_loop.png", 640, 480, first)   # the poster, shown until the video loads
-    print(f"site_figures: intro_loop.mp4 ({len(idx)} frames, {fr[idx[0]].sim_t / 1000:.1f}-"
-          f"{fr[idx[-1]].sim_t / 1000:.1f} s, {os.path.getsize(out) / 1e6:.1f} MB)")
+    png("intro_loop.png", 640, 480, b"".join(lut[v] for v in frame[i]))   # the poster, until the video loads
+    print(f"site_figures: intro_loop.mp4 (frames {i}-{j - 1}, {(j - i) / fps:.1f} s, "
+          f"{os.path.getsize(out) / 1e6:.1f} MB)")
 
 
 def main():

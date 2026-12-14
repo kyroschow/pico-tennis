@@ -47,13 +47,16 @@
  *                      and swing packets judge every shot
  *   both_auto=0        1: no remote; the computer plays both sides, as the console
  *                      does with no remotes connected (the report's intro loop)
+ *   paces=  aims=      lists (0..1) the auto-players' returns take in turn, in place of
+ *                      random ones: a pace, then an aim (x = -2.5 + 5 aim, m), so the
+ *                      rally repeats exactly and can loop
  */
 
 /*
 AI-GENERATED CODE LABELLING
 
 This whole file was written by Claude Code (Anthropic, Claude Opus 5.5) on
-2026-12-09; the both_auto option was added on 2026-12-14.
+2026-12-09; the both_auto, paces and aims options were added on 2026-12-14.
 */
 
 // ################## BEGIN AI-GENERATED CODE ##################
@@ -93,6 +96,8 @@ static struct {
 };
 
 static int both_auto;   // both_auto=1: no remote, both players auto
+static double paces[MAXL], aims[MAXL];
+static int n_paces, n_aims;
 
 static int parse_list(const char *v, double *out, int max)
 {
@@ -138,6 +143,8 @@ static void parse_args(int argc, char **argv)
         else if (!strcmp(k, "face_b")) P.n_face_b = parse_list(v, P.face_b, MAXL);
         else if (!strcmp(k, "frames")) P.frames = atoi(v);
         else if (!strcmp(k, "both_auto")) both_auto = atoi(v);
+        else if (!strcmp(k, "paces")) n_paces = parse_list(v, paces, MAXL);
+        else if (!strcmp(k, "aims")) n_aims = parse_list(v, aims, MAXL);
         else if (!strcmp(k, "frame_every")) P.frame_every = atoi(v) > 0 ? atoi(v) : 1;
         else { fprintf(stderr, "unknown parameter %s\n", k); exit(2); }
     }
@@ -492,6 +499,10 @@ static bool is_controlled(int p) { return p == 0 && !both_auto; }
 static float rand01(void)
 {
     static int calls, side;
+    if (n_paces && n_aims) {
+        int c = calls++;
+        return (float)(c % 2 == 0 ? paces[c / 2 % n_paces] : aims[c / 2 % n_aims]);
+    }
     if (!P.aim_alt && !P.aim_side) return (float)urand();
     if (calls++ % 2 == 0) return 0.5f;
     if (P.aim_side) return P.aim_side == 1 ? 0.9f : 0.1f;
